@@ -8,6 +8,16 @@ function check(name, cond, extra = "") {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// 0. Page scripts must parse (a template-literal escaping bug once killed
+// every button on the home page while API tests still passed).
+for (const page of ["/", "/configure"]) {
+  const html = await (await fetch(BASE + page)).text();
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  let ok = scripts.length > 0;
+  for (const s of scripts) { try { new Function(s); } catch { ok = false; } }
+  check(`page ${page} script syntax valid`, ok);
+}
+
 // 1. Create room
 const createRes = await fetch(BASE + "/api/rooms", {
   method: "POST",
