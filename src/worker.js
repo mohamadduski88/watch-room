@@ -414,7 +414,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.14.1",
+    version: "1.15.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -473,7 +473,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.14.1",
+        version: "1.15.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -969,6 +969,9 @@ const PAGE = `<!doctype html>
   video { width:100%; background:#000; border-radius:12px; aspect-ratio:16/9; }
   .statusbar { display:flex; gap:14px; flex-wrap:wrap; color:#9aa6b8; font-size:14px; margin:10px 2px; }
   .statusbar b { color:#eef1f6; }
+  #playerWrap:fullscreen { width:100%; height:100%; }
+  #playerWrap:fullscreen #embedWrap { aspect-ratio:auto; height:100%; }
+  #playerWrap:fullscreen .videowrap, #playerWrap:fullscreen video { height:100%; }
   @media (max-width: 640px) {
     main { padding: 10px 8px 32px; }
     h1 { font-size: 22px; }
@@ -1063,7 +1066,8 @@ const PAGE = `<!doctype html>
         <video id="video" playsinline></video>
         <div id="tapOverlay" class="hidden" style="z-index:6">▶ Tap to sync &amp; play</div>
       </div>
-      <div id="browserBar" class="hidden" style="display:flex;gap:6px;align-items:center;background:#1b212e;border:1px solid #2b3346;border-bottom:0;border-radius:12px 12px 0 0;padding:8px">
+      <div id="hostDrawer" class="hidden" style="position:absolute;top:0;left:0;right:0;z-index:9;background:rgba(10,13,20,.92);padding:8px;border-radius:0 0 14px 14px">
+      <div id="browserBar" style="display:flex;gap:6px;align-items:center;background:#1b212e;border:1px solid #2b3346;border-bottom:0;border-radius:12px 12px 0 0;padding:8px">
         <button class="secondary" id="browserReload" style="margin:0;padding:8px 12px" title="Reload">⟳</button>
         <button class="secondary" id="browserSites" style="margin:0;padding:8px 12px" title="Browse recommended sites">Sites</button>
         <input id="browserUrl" readonly style="flex:1;font-size:13px;padding:9px 12px">
@@ -1072,11 +1076,13 @@ const PAGE = `<!doctype html>
         <button class="secondary" id="sandboxBtn" style="margin:0;padding:8px 12px" title="If a site will not open, tap this">🔓 Unblock</button>
         <button class="secondary" id="browserFs" style="margin:0;padding:8px 12px" title="Fullscreen">⛶</button>
       </div>
+      </div>
       <div id="embedWrap" class="hidden" style="aspect-ratio:16/9;background:#000;border-radius:0 0 12px 12px;overflow:hidden"></div>
       <div id="guestLock" class="hidden" style="position:absolute;inset:0;z-index:5;display:flex;align-items:flex-end;justify-content:center;padding:10px;background:transparent;cursor:not-allowed">
         <span style="background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:6px 12px;border-radius:999px">🔒 Host controls playback</span>
       </div>
       <div style="position:absolute;left:8px;top:50%;transform:translateY(-50%);z-index:8;display:flex;flex-direction:column;gap:6px">
+        <button class="secondary hidden" id="drawerBtn" title="Host controls" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0">☰</button>
         <button class="secondary" id="micBtn" title="Talk" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0">🎙️</button>
         <button class="secondary" id="voiceMuteBtn" title="Mute voice" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0">🔊</button>
         <button class="secondary" id="chatToggleBtn" title="Chat" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0;position:relative;z-index:9">💬</button>
@@ -1217,6 +1223,7 @@ function enterRoom(code, role, hostKey) {
     $("guestNote").classList.toggle("hidden", role === "host");
     $("guestLock").classList.toggle("hidden", role === "host");
     $("browserUrl").readOnly = role !== "host";
+    $("drawerBtn").classList.toggle("hidden", role !== "host");
     $("resyncBtn").classList.toggle("hidden", role === "host");
     $("video").controls = role === "host";
     connectWs();
@@ -1404,13 +1411,13 @@ function showEmbed(html) {
   var wrap = $("embedWrap");
   wrap.classList.remove("hidden");
   wrap.innerHTML = html;
-  if (!room || room.role === "host") $("browserBar").classList.remove("hidden");
+  if (!room || room.role === "host") $("drawerBtn").classList.remove("hidden");
   $("browserUrl").value = currentSrc || "";
 }
 function showFilePlayer() {
   $("embedWrap").classList.add("hidden");
   $("embedWrap").innerHTML = "";
-  $("browserBar").classList.add("hidden");
+  
   document.querySelector(".videowrap").classList.remove("hidden");
   $("video").classList.remove("hidden");
 }
@@ -1987,6 +1994,9 @@ $("voiceMuteBtn").addEventListener("click", function () {
   voiceMuted = !voiceMuted;
   document.querySelectorAll("#voiceAudios audio").forEach(function (a) { a.muted = voiceMuted; });
   $("voiceMuteBtn").textContent = voiceMuted ? "🔇" : "🔊";
+});
+$("drawerBtn").addEventListener("click", function () {
+  $("hostDrawer").classList.toggle("hidden");
 });
 $("chatCloseBtn").addEventListener("click", function () {
   $("chatPanel").classList.add("hidden");
