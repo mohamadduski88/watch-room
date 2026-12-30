@@ -414,7 +414,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.15.0",
+    version: "1.15.1",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -473,7 +473,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.15.0",
+        version: "1.15.1",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -969,9 +969,11 @@ const PAGE = `<!doctype html>
   video { width:100%; background:#000; border-radius:12px; aspect-ratio:16/9; }
   .statusbar { display:flex; gap:14px; flex-wrap:wrap; color:#9aa6b8; font-size:14px; margin:10px 2px; }
   .statusbar b { color:#eef1f6; }
-  #playerWrap:fullscreen { width:100%; height:100%; }
-  #playerWrap:fullscreen #embedWrap { aspect-ratio:auto; height:100%; }
-  #playerWrap:fullscreen .videowrap, #playerWrap:fullscreen video { height:100%; }
+  #playerWrap:fullscreen { width:100vw; height:100vh; max-width:none; border-radius:0; }
+  #playerWrap:fullscreen #embedWrap { aspect-ratio:auto; width:100%; height:100%; border-radius:0; }
+  #playerWrap:fullscreen #embedWrap iframe, #playerWrap:fullscreen #ytPlayer { width:100% !important; height:100% !important; }
+  #playerWrap:fullscreen .videowrap { width:100%; height:100%; }
+  #playerWrap:fullscreen video { width:100%; height:100%; object-fit:contain; }
   @media (max-width: 640px) {
     main { padding: 10px 8px 32px; }
     h1 { font-size: 22px; }
