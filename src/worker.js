@@ -413,7 +413,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.12.0",
+    version: "1.12.1",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -472,7 +472,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.12.0",
+        version: "1.12.1",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1379,8 +1379,8 @@ function vimeoId(url) {
   return /^[0-9]+$/.test(id) ? id : null;
 }
 function showEmbed(html) {
-  $("video").classList.add("hidden");
-  var wrap = $("playerWrap");
+  document.querySelector(".videowrap").classList.add("hidden");
+  var wrap = $("embedWrap");
   wrap.classList.remove("hidden");
   wrap.innerHTML = html;
   if (!room || room.role === "host") $("browserBar").classList.remove("hidden");
@@ -1390,6 +1390,7 @@ function showFilePlayer() {
   $("embedWrap").classList.add("hidden");
   $("embedWrap").innerHTML = "";
   $("browserBar").classList.add("hidden");
+  document.querySelector(".videowrap").classList.remove("hidden");
   $("video").classList.remove("hidden");
 }
 $("browserReload").addEventListener("click", function () {
