@@ -414,7 +414,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.13.0",
+    version: "1.14.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -473,7 +473,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.13.0",
+        version: "1.14.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1075,15 +1075,15 @@ const PAGE = `<!doctype html>
       <div id="guestLock" class="hidden" style="position:absolute;inset:0;z-index:5;display:flex;align-items:flex-end;justify-content:center;padding:10px;background:transparent;cursor:not-allowed">
         <span style="background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:6px 12px;border-radius:999px">🔒 Host controls playback</span>
       </div>
-      <div style="position:absolute;left:10px;bottom:10px;z-index:8;display:flex;gap:6px">
+      <div style="position:absolute;left:8px;top:50%;transform:translateY(-50%);z-index:8;display:flex;flex-direction:column;gap:6px">
         <button class="secondary" id="micBtn" title="Talk" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0">🎙️</button>
         <button class="secondary" id="voiceMuteBtn" title="Mute voice" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0">🔊</button>
         <button class="secondary" id="chatToggleBtn" title="Chat" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0;position:relative;z-index:9">💬</button>
       </div>
-      <div id="chatPanel" class="hidden" style="position:absolute;right:0;top:0;bottom:0;z-index:8;width:min(300px,72%);background:rgba(10,13,20,.82);backdrop-filter:blur(4px);display:flex;flex-direction:column;padding:10px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-weight:700;color:#fff">💬 Chat</span><button class="secondary" id="chatCloseBtn" style="margin:0;padding:6px 12px;min-height:0">✕</button></div>
-        <div id="chatList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:14px;color:#fff"></div>
-        <div style="display:flex;gap:6px;margin-top:10px">
+      <div id="chatPanel" class="hidden" style="position:absolute;right:0;top:0;bottom:0;z-index:8;width:min(300px,72%);background:transparent;pointer-events:none;display:flex;flex-direction:column;padding:10px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-weight:700;color:#fff">💬 Chat</span><button class="secondary" id="chatCloseBtn" style="margin:0;padding:6px 12px;min-height:0;pointer-events:auto;background:rgba(0,0,0,.55);color:#fff">✕</button></div>
+        <div id="chatList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:14px;color:#fff;justify-content:flex-end"></div>
+        <div style="display:flex;gap:6px;margin-top:10px;pointer-events:auto">
           <input id="chatInput" placeholder="Say something…" maxlength="500" style="flex:1;min-width:0">
           <button class="secondary" id="chatSend" style="margin:0">Send</button>
         </div>
@@ -1434,8 +1434,7 @@ $("browserUrl").addEventListener("keydown", function (e) {
   if (e.key === "Enter") bringEveryoneHere();
 });
 $("browserFs").addEventListener("click", function () {
-  var wrap = $("playerWrap");
-  if (wrap.requestFullscreen) wrap.requestFullscreen();
+  goFullscreen();
 });
 window.onYouTubeIframeAPIReady = function () {
   if (ytPendingId) createYtPlayer(ytPendingId);
@@ -1594,11 +1593,22 @@ $("muteBtn").addEventListener("click", function () {
   v.muted = !v.muted;
   if (!v.muted && v.paused && lastState && lastState.playing) v.play();
 });
-$("fsBtn").addEventListener("click", function () {
+function goFullscreen() {
   var w = $("playerWrap");
-  if (document.fullscreenElement) document.exitFullscreen();
-  else if (w.requestFullscreen) w.requestFullscreen();
+  if (document.fullscreenElement) { document.exitFullscreen(); return; }
+  var p = w.requestFullscreen ? w.requestFullscreen() : Promise.resolve();
+  Promise.resolve(p).then(function () {
+    if (screen.orientation && screen.orientation.lock) {
+      screen.orientation.lock("landscape").catch(function () {});
+    }
+  }).catch(function () {});
+}
+document.addEventListener("fullscreenchange", function () {
+  if (!document.fullscreenElement && screen.orientation && screen.orientation.unlock) {
+    try { screen.orientation.unlock(); } catch (e) {}
+  }
 });
+$("fsBtn").addEventListener("click", goFullscreen);
 $("resyncBtn").addEventListener("click", function () {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "sync-request" }));
   if (lastState) applyState(lastState);
@@ -1883,6 +1893,7 @@ $("changeUrlBtn").addEventListener("click", function () {
 function myName() { return room && room.role === "host" ? "Host" : "Guest " + myId.slice(1, 5); }
 function addChat(name, text) {
   var div = document.createElement("div");
+  div.style.cssText = "background:rgba(0,0,0,.55);border-radius:10px;padding:6px 10px;width:fit-content;max-width:100%;text-shadow:0 1px 2px #000";
   var b = document.createElement("b"); b.textContent = name + ": ";
   div.appendChild(b);
   div.appendChild(document.createTextNode(text));
