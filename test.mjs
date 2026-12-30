@@ -150,6 +150,14 @@ const otherStream = await (await fetch(
   `${BASE}/room/${code}/stream/movie/tt9999999.json`)).json();
 check("no stream on other titles", (otherStream.streams || []).length === 0);
 
+// 8d. Screen-share signaling relay (guest hello -> host)
+guest.ws.send(JSON.stringify({ type: "signal", data: { kind: "hello", from: "gtest" } }));
+await sleep(300);
+check("signal relayed guest -> host",
+  host.messages.some((m) => m.type === "signal" && m.data?.kind === "hello"));
+check("signal not echoed to sender",
+  !guest.messages.some((m) => m.type === "signal"));
+
 // 9. Unknown room 404s
 const missing = await fetch(`${BASE}/api/rooms/ZZZZZZ`);
 check("unknown room 404", missing.status === 404);

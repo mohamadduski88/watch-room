@@ -250,6 +250,13 @@ export class Room {
     if (msg.type === "host-state" && role === "host") {
       await this.applyHostState(msg);
     }
+    if (msg.type === "signal") {
+      // WebRTC screen-share signaling: relay to everyone else in the room.
+      const out = JSON.stringify({ type: "signal", from: role, data: msg.data });
+      for (const sock of this.state.getWebSockets()) {
+        if (sock !== ws) { try { sock.send(out); } catch {} }
+      }
+    }
   }
 
   async webSocketClose() {
@@ -310,7 +317,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.3.2",
+    version: "1.4.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -369,7 +376,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.3.2",
+        version: "1.4.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -815,8 +822,8 @@ const PAGE = `<!doctype html>
 <body>
 <main>
   <h1>🎬 Watch Room</h1>
-  <p class="sub">Create a room, share the code. Guests join and the host's play / pause / seek
-  controls everyone, in sync. Works with a direct video link (MP4, WebM or HLS .m3u8).</p>
+  <p class="sub">Watch together, simple: <b>1)</b> create a room <b>2)</b> send the code to your friend
+  <b>3)</b> press <b>Share my screen</b> and play your movie in Stremio — your friend sees your screen, live.</p>
 
   <section id="home">
     <div class="card">
@@ -841,19 +848,21 @@ const PAGE = `<!doctype html>
 
   <section id="created" class="hidden">
     <div class="card">
-      <div style="text-align:center;color:#9aa6b8">Your room code</div>
+      <div style="text-align:center;color:#9aa6b8">Send this code to your friend</div>
       <div class="bigcode" id="createdCode"></div>
-      <label>Guest link (web room — full play/pause sync)</label>
+      <label>Or send this link — it opens the room for them</label>
       <div class="linkbox"><input id="guestLink" readonly><button class="secondary" data-copy="guestLink">Copy</button></div>
-      <label>Guest Stremio addon (install link — plays the host's stream; pause sync is web-only)</label>
-      <div class="linkbox"><input id="guestAddon" readonly><button class="secondary" data-copy="guestAddon">Copy</button></div>
-      <label>Your private host Stremio addon (lets Stremio report your play/pause to the room)</label>
-      <div class="linkbox"><input id="hostAddon" readonly><button class="secondary" data-copy="hostAddon">Copy</button></div>
-      <p class="warn">⚠️ Never share the host addon link — anyone with it can control the room.</p>
-      <div class="row">
-        <a id="hostInstallBtn" href="#" style="display:inline-block;padding:12px 18px;border-radius:10px;background:#262d3b;color:#fff;font-weight:600;text-decoration:none;margin-top:14px">Install host addon in Stremio</a>
-      </div>
-      <button id="enterHostBtn">Enter room as host →</button>
+      <button id="enterHostBtn" style="width:100%;font-size:18px;padding:16px">Enter room &amp; share my screen →</button>
+      <details style="margin-top:16px">
+        <summary style="color:#9aa6b8;cursor:pointer">Advanced: Stremio addon links (optional)</summary>
+        <label>Guest Stremio addon</label>
+        <div class="linkbox"><input id="guestAddon" readonly><button class="secondary" data-copy="guestAddon">Copy</button></div>
+        <label>Your private host Stremio addon — never share this one</label>
+        <div class="linkbox"><input id="hostAddon" readonly><button class="secondary" data-copy="hostAddon">Copy</button></div>
+        <div class="row">
+          <a id="hostInstallBtn" href="#" style="display:inline-block;padding:12px 18px;border-radius:10px;background:#262d3b;color:#fff;font-weight:600;text-decoration:none;margin-top:14px">Install host addon in Stremio</a>
+        </div>
+      </details>
     </div>
   </section>
 
@@ -878,7 +887,11 @@ const PAGE = `<!doctype html>
         <button class="secondary" id="leaveBtn">Leave</button>
       </div>
       <div id="hostTools" class="hidden">
-        <label>Change video URL (guests switch too)</label>
+        <button id="shareBtn" style="width:100%;font-size:18px;padding:16px">🖥️ Share my screen</button>
+        <p class="sub">Press it, choose your <b>Stremio window</b>, tick <b>"Share audio"</b> if shown.
+        Then play the movie in Stremio — your friend watches your screen live. Pause in Stremio = paused for them too.</p>
+        <div class="err" id="shareErr"></div>
+        <label>Or play a direct video link for everyone (MP4/WebM/HLS)</label>
         <div class="linkbox">
           <input id="changeUrl" placeholder="https://…/movie.mp4">
           <button class="secondary" id="changeUrlBtn">Set video</button>
@@ -887,8 +900,8 @@ const PAGE = `<!doctype html>
         on the video above and all guests follow. Or watch in Stremio with your private host
         addon installed — your Stremio play/pause will drive this room too.</p>
       </div>
-      <p class="sub hidden" id="guestNote" style="margin-top:12px">You're synced to the host.
-      When the host pauses, you pause. When they play, you play.</p>
+      <p class="sub hidden" id="guestNote" style="margin-top:12px">Waiting for the host to share their screen…
+      When they start, the movie appears above. Tap the video for sound/fullscreen.</p>
       <div class="err" id="roomErr"></div>
     </div>
   </section>
@@ -975,9 +988,13 @@ function connectWs() {
   var proto = location.protocol === "https:" ? "wss:" : "ws:";
   var q = "?role=" + room.role + (room.role === "host" ? "&key=" + encodeURIComponent(room.hostKey) : "");
   ws = new WebSocket(proto + "//" + location.host + "/api/rooms/" + room.code + "/ws" + q);
+  ws.addEventListener("open", function () {
+    if (room.role === "guest") sendSignal({ kind: "hello" });
+  });
   ws.addEventListener("message", function (ev) {
     var msg = JSON.parse(ev.data);
     if (msg.type === "presence") { $("guestCount").textContent = msg.guests; return; }
+    if (msg.type === "signal") { onSignal(msg.data || {}); return; }
     if (msg.type === "state") {
       if (msg.guests) $("guestCount").textContent = msg.guests;
       applyState(msg.state);
@@ -993,6 +1010,120 @@ function connectWs() {
     else ws.send(JSON.stringify({ type: "ping" }));
   }, 4000);
 }
+
+// --- Screen sharing (host screen -> guests, WebRTC) -----------------------
+var myId = "u" + Math.random().toString(36).slice(2, 10);
+var peers = {};        // host: guestId -> RTCPeerConnection
+var guestIds = {};     // host: known guests
+var guestPc = null;    // guest: connection to host
+var localStream = null;
+var remoteStream = null;
+var sharing = false;
+var rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+
+function sendSignal(data) {
+  if (!ws || ws.readyState !== 1) return;
+  data.from = myId;
+  ws.send(JSON.stringify({ type: "signal", data: data }));
+}
+
+function hostOffer(guestId) {
+  if (!localStream || peers[guestId]) return;
+  var pc = new RTCPeerConnection(rtcConfig);
+  peers[guestId] = pc;
+  localStream.getTracks().forEach(function (t) { pc.addTrack(t, localStream); });
+  pc.onicecandidate = function (e) {
+    if (e.candidate) sendSignal({ kind: "ice", to: guestId, candidate: e.candidate });
+  };
+  pc.createOffer().then(function (offer) {
+    return pc.setLocalDescription(offer);
+  }).then(function () {
+    sendSignal({ kind: "offer", to: guestId, sdp: pc.localDescription });
+  }).catch(function () {});
+}
+
+function onSignal(d) {
+  if (!room || d.from === myId) return;
+  if (room.role === "host") {
+    if (d.kind === "hello") {
+      guestIds[d.from] = true;
+      if (sharing) hostOffer(d.from);
+    } else if (d.kind === "answer" && peers[d.from]) {
+      peers[d.from].setRemoteDescription(d.sdp).catch(function () {});
+    } else if (d.kind === "ice" && peers[d.from] && d.candidate) {
+      peers[d.from].addIceCandidate(d.candidate).catch(function () {});
+    }
+    return;
+  }
+  // guest
+  if (d.kind === "offer" && d.to === myId) {
+    if (guestPc) guestPc.close();
+    guestPc = new RTCPeerConnection(rtcConfig);
+    guestPc.ontrack = function (e) {
+      remoteStream = e.streams[0];
+      var v = $("video");
+      v.srcObject = remoteStream;
+      v.controls = true;
+      $("guestNote").textContent = "Host is sharing — you're watching their screen live.";
+      $("roomErr").textContent = "";
+      v.play().catch(function () { $("tapOverlay").classList.remove("hidden"); });
+    };
+    guestPc.onicecandidate = function (e) {
+      if (e.candidate) sendSignal({ kind: "ice", candidate: e.candidate });
+    };
+    guestPc.setRemoteDescription(d.sdp).then(function () {
+      return guestPc.createAnswer();
+    }).then(function (answer) {
+      return guestPc.setLocalDescription(answer);
+    }).then(function () {
+      sendSignal({ kind: "answer", sdp: guestPc.localDescription });
+    }).catch(function () {});
+  } else if (d.kind === "ice" && guestPc && d.candidate) {
+    guestPc.addIceCandidate(d.candidate).catch(function () {});
+  } else if (d.kind === "share-ended") {
+    remoteStream = null;
+    $("video").srcObject = null;
+    $("guestNote").textContent = "Host stopped sharing.";
+  }
+}
+
+$("shareBtn").addEventListener("click", function () {
+  $("shareErr").textContent = "";
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    $("shareErr").textContent = "Screen sharing needs Chrome/Edge on a computer.";
+    return;
+  }
+  navigator.mediaDevices.getDisplayMedia({
+    video: { frameRate: { ideal: 30 } },
+    audio: true
+  }).then(function (stream) {
+    localStream = stream;
+    sharing = true;
+    var v = $("video");
+    v.srcObject = stream;
+    v.muted = true;
+    v.controls = false;
+    v.play().catch(function () {});
+    $("shareBtn").textContent = "🖥️ Sharing… (press Stop sharing in Chrome to end)";
+    $("roomErr").textContent = "";
+    stream.getVideoTracks()[0].addEventListener("ended", function () {
+      sharing = false;
+      localStream = null;
+      $("video").srcObject = null;
+      $("shareBtn").textContent = "🖥️ Share my screen";
+      Object.keys(peers).forEach(function (id) { peers[id].close(); delete peers[id]; });
+      sendSignal({ kind: "share-ended" });
+    });
+    Object.keys(guestIds).forEach(hostOffer);
+  }).catch(function () {
+    $("shareErr").textContent = "Sharing cancelled. Press the button and choose your Stremio window.";
+  });
+});
+
+// Guest keeps saying hello until the host's screen arrives.
+setInterval(function () {
+  if (room && room.role === "guest" && !remoteStream) sendSignal({ kind: "hello" });
+}, 5000);
 
 function sendHostState(extra) {
   if (!ws || ws.readyState !== 1 || room.role !== "host") return;
@@ -1027,10 +1158,11 @@ function applyState(state) {
   clockOffset = state.serverTime - Date.now();
   $("roomTitle").textContent = state.title || ("Watch Room " + state.code);
   $("playState").innerHTML = state.playing ? "▶ <b>Playing</b>" : "⏸ <b>Paused</b>";
+  if (sharing || remoteStream) { $("roomErr").textContent = ""; return; }
   if (!state.url) {
     $("roomErr").textContent = room.role === "host"
-      ? "Set a video URL below so guests have something to watch."
-      : "Waiting for the host to set a video…";
+      ? "Press Share my screen above, or set a video link below."
+      : "Waiting for the host to share their screen…";
     return;
   }
   $("roomErr").textContent = "";
