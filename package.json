@@ -1,0 +1,1 @@
+{"devDependencies":{"wrangler":"^4.0.0"},"name":"watch-room","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev --port 8787","test":"node test.mjs"},"type":"module","version":"1.0.0"}

@@ -1,0 +1,779 @@
+// Watch Room — synced watch-party rooms + Stremio companion addon.
+// One Cloudflare Worker. Each room is a Durable Object holding the host's
+// playback state and broadcasting it to guests over WebSocket.
+//
+// Honest limit: Stremio addons cannot remote-control the Stremio player.
+// The addon protocol's `player` resource only *receives* play/pause/stop
+// events from the client and the response is ignored. So:
+//   - Web room guests: full sync (host play/pause/seek controls everyone).
+//   - Stremio guests: the addon hands them the host's stream to play right
+//     away, but pause/seek cannot be pushed into their Stremio player.
+//   - Stremio host: if the host installs the private host addon, Stremio
+//     reports their play/pause/seek to the room, and web guests follow.
+
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O/1/I/L
+const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
+
+function randomCode() {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
+}
+
+function randomKey() {
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "access-control-allow-origin": "*",
+      "cache-control": "no-store",
+    },
+  });
+}
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const mm = h ? String(m).padStart(2, "0") : String(m);
+  return (h ? h + ":" : "") + mm + ":" + String(s).padStart(2, "0");
+}
+
+function currentPosition(room, now = Date.now()) {
+  if (!room.playing) return room.position;
+  return room.position + (now - room.updatedAt) / 1000;
+}
+
+function publicState(room) {
+  const now = Date.now();
+  return {
+    code: room.code,
+    title: room.title,
+    url: room.url,
+    playing: room.playing,
+    position: currentPosition(room, now),
+    sampledAt: now,
+    serverTime: now,
+    nowPlayingId: room.nowPlayingId || null,
+  };
+}
+
+function validVideoUrl(url) {
+  if (typeof url !== "string" || url.length > 2048) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Room Durable Object
+// ---------------------------------------------------------------------------
+export class Room {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.room = null;
+  }
+
+  async load() {
+    if (!this.room) this.room = (await this.state.storage.get("room")) || null;
+    return this.room;
+  }
+
+  async save() {
+    await this.state.storage.put("room", this.room);
+    await this.state.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+  }
+
+  async alarm() {
+    // Room idle for a day: wipe it.
+    this.room = null;
+    await this.state.storage.deleteAll();
+    for (const ws of this.state.getWebSockets()) {
+      try { ws.close(1000, "room expired"); } catch {}
+    }
+  }
+
+  broadcast(message) {
+    const text = JSON.stringify(message);
+    for (const ws of this.state.getWebSockets()) {
+      try { ws.send(text); } catch {}
+    }
+  }
+
+  broadcastState() {
+    this.broadcast({
+      type: "state",
+      state: publicState(this.room),
+      guests: this.state.getWebSockets().length,
+    });
+  }
+
+  async checkHost(key) {
+    if (!key || !this.room) return false;
+    return (await sha256(key)) === this.room.hostKeyHash;
+  }
+
+  async applyHostState(patch) {
+    const now = Date.now();
+    if (typeof patch.playing === "boolean") this.room.playing = patch.playing;
+    if (Number.isFinite(patch.position)) {
+      this.room.position = Math.max(0, patch.position);
+      this.room.updatedAt = now;
+    } else if (typeof patch.playing === "boolean") {
+      // Play/pause without a position: freeze/advance from where we were.
+      this.room.position = currentPosition(this.room, now);
+      this.room.updatedAt = now;
+    }
+    if (typeof patch.title === "string" && patch.title.trim()) {
+      this.room.title = patch.title.trim().slice(0, 200);
+    }
+    if (patch.url !== undefined) {
+      if (patch.url === "" || validVideoUrl(patch.url)) {
+        this.room.url = patch.url;
+        this.room.position = 0;
+        this.room.updatedAt = now;
+      }
+    }
+    if (patch.nowPlayingId !== undefined) this.room.nowPlayingId = patch.nowPlayingId;
+    this.room.lastActive = now;
+    await this.save();
+    this.broadcastState();
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    await this.load();
+
+    if (path === "/init" && request.method === "POST") {
+      if (this.room) return json({ error: "code taken" }, 409);
+      const body = await request.json().catch(() => ({}));
+      this.room = {
+        code: body.code,
+        title: (body.title || "Watch Room").toString().slice(0, 200),
+        url: validVideoUrl(body.url) ? body.url : "",
+        playing: false,
+        position: 0,
+        updatedAt: Date.now(),
+        nowPlayingId: null,
+        hostKeyHash: await sha256(body.hostKey || ""),
+        createdAt: Date.now(),
+        lastActive: Date.now(),
+      };
+      await this.save();
+      return json({ ok: true, state: publicState(this.room) });
+    }
+
+    if (!this.room) return json({ error: "room not found" }, 404);
+
+    if (path === "/state") {
+      return json({ state: publicState(this.room), guests: this.state.getWebSockets().length });
+    }
+
+    if (path === "/host-state" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      if (!(await this.checkHost(body.hostKey))) return json({ error: "bad host key" }, 403);
+      await this.applyHostState(body);
+      return json({ ok: true, state: publicState(this.room) });
+    }
+
+    if (path === "/ws") {
+      if (request.headers.get("Upgrade") !== "websocket") {
+        return json({ error: "expected websocket" }, 426);
+      }
+      const role = url.searchParams.get("role") === "host" ? "host" : "guest";
+      if (role === "host" && !(await this.checkHost(url.searchParams.get("key")))) {
+        return json({ error: "bad host key" }, 403);
+      }
+      const pair = new WebSocketPair();
+      this.state.acceptWebSocket(pair[1]);
+      pair[1].serializeAttachment({ role });
+      pair[1].send(JSON.stringify({
+        type: "state",
+        state: publicState(this.room),
+        guests: this.state.getWebSockets().length,
+        you: role,
+      }));
+      this.broadcast({ type: "presence", guests: this.state.getWebSockets().length });
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+
+    return json({ error: "not found" }, 404);
+  }
+
+  async webSocketMessage(ws, message) {
+    await this.load();
+    if (!this.room) return;
+    let msg;
+    try { msg = JSON.parse(message); } catch { return; }
+    const { role } = ws.deserializeAttachment() || {};
+    if (msg.type === "ping") {
+      ws.send(JSON.stringify({ type: "pong", serverTime: Date.now() }));
+      return;
+    }
+    if (msg.type === "sync-request") {
+      ws.send(JSON.stringify({
+        type: "state",
+        state: publicState(this.room),
+        guests: this.state.getWebSockets().length,
+      }));
+      return;
+    }
+    if (msg.type === "host-state" && role === "host") {
+      await this.applyHostState(msg);
+    }
+  }
+
+  async webSocketClose() {
+    this.broadcast({ type: "presence", guests: this.state.getWebSockets().length });
+  }
+
+  async webSocketError() {
+    this.broadcast({ type: "presence", guests: this.state.getWebSockets().length });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Worker routes
+// ---------------------------------------------------------------------------
+function roomStub(env, code) {
+  return env.ROOMS.get(env.ROOMS.idFromName(code));
+}
+
+async function getRoomState(env, code) {
+  const res = await roomStub(env, code).fetch("https://room/state");
+  if (!res.ok) return null;
+  return (await res.json()).state;
+}
+
+function manifest(code, isHost) {
+  const resources = [
+    { name: "catalog", types: ["movie"], idPrefixes: ["watchroom:"] },
+    { name: "meta", types: ["movie"], idPrefixes: ["watchroom:"] },
+    { name: "stream", types: ["movie"], idPrefixes: ["watchroom:"] },
+  ];
+  if (isHost) {
+    // Lets Stremio report the host's play/pause/seek to the room.
+    resources.push({ name: "player", types: ["movie", "series"], idPrefixes: ["tt", "watchroom:"] });
+  }
+  return {
+    id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
+    version: "1.0.0",
+    name: "Watch Room " + code + (isHost ? " (Host)" : ""),
+    description: isHost
+      ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
+      : "Join Watch Room " + code + ": play the host's stream. For pause/seek sync, use the web room link — Stremio addons cannot control another player's playback.",
+    types: ["movie"],
+    catalogs: [{ type: "movie", id: "watchroom", name: "Watch Room " + code }],
+    resources,
+    behaviorHints: { configurable: false, configurationRequired: false },
+  };
+}
+
+function roomMeta(state, origin) {
+  const status = state.playing
+    ? "Host is playing — at " + fmtTime(state.position)
+    : "Host is paused at " + fmtTime(state.position);
+  return {
+    id: "watchroom:" + state.code,
+    type: "movie",
+    name: state.title || "Watch Room " + state.code,
+    posterShape: "landscape",
+    description:
+      status + ". Playing this stream starts it in your Stremio; seek to " +
+      fmtTime(state.position) + " to match the host. Pause/seek sync only works " +
+      "in the web room: " + origin + "/?room=" + state.code,
+    releaseInfo: "Room " + state.code,
+  };
+}
+
+async function handleFetch(request, env) {
+    const url = new URL(request.url);
+    const origin = url.origin;
+    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        headers: {
+          "access-control-allow-origin": "*",
+          "access-control-allow-methods": "GET,POST,OPTIONS",
+          "access-control-allow-headers": "content-type",
+        },
+      });
+    }
+
+    // --- Web app -----------------------------------------------------------
+    if (parts.length === 0) {
+      return new Response(PAGE, {
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+
+    // --- API ---------------------------------------------------------------
+    if (parts[0] === "api" && parts[1] === "rooms" && request.method === "POST" && parts.length === 2) {
+      const body = await request.json().catch(() => ({}));
+      const title = (body.title || "").toString().trim().slice(0, 200);
+      const videoUrl = (body.url || "").toString().trim();
+      if (videoUrl && !validVideoUrl(videoUrl)) {
+        return json({ error: "Video URL must be a direct http(s) link (MP4/WebM/HLS .m3u8)." }, 400);
+      }
+      const hostKey = randomKey();
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const code = randomCode();
+        const res = await roomStub(env, code).fetch("https://room/init", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code, title: title || "Watch Room " + code, url: videoUrl, hostKey }),
+        });
+        if (res.ok) {
+          return json({
+            code,
+            hostKey,
+            roomUrl: origin + "/?room=" + code,
+            stremioManifest: origin + "/room/" + code + "/manifest.json",
+            hostStremioManifest: origin + "/host/" + code + "/" + hostKey + "/manifest.json",
+          });
+        }
+      }
+      return json({ error: "could not allocate a room code, try again" }, 500);
+    }
+
+    if (parts[0] === "api" && parts[1] === "rooms" && parts[2]) {
+      const code = parts[2].toUpperCase();
+      if (parts[3] === "ws") {
+        return roomStub(env, code).fetch(
+          "https://room/ws" + url.search,
+          { headers: request.headers }
+        );
+      }
+      if (parts.length === 3) {
+        const state = await getRoomState(env, code);
+        if (!state) return json({ error: "room not found" }, 404);
+        return json({ state });
+      }
+    }
+
+    // --- Stremio addon: guest ---------------------------------------------
+    // /room/:code/manifest.json
+    // /room/:code/catalog/movie/watchroom.json
+    // /room/:code/meta/movie/watchroom:CODE.json
+    // /room/:code/stream/movie/watchroom:CODE.json
+    if (parts[0] === "room" && parts[1]) {
+      const code = parts[1].toUpperCase();
+      const state = await getRoomState(env, code);
+      if (!state) return json({ error: "room not found" }, 404);
+      if (parts[2] === "manifest.json") return json(manifest(code, false));
+      if (parts[2] === "catalog") return json({ metas: [roomMeta(state, origin)] });
+      if (parts[2] === "meta") return json({ meta: roomMeta(state, origin) });
+      if (parts[2] === "stream") {
+        if (!state.url) {
+          return json({
+            streams: [{
+              name: "Watch Room",
+              title: "Host has not set a video yet — open the web room",
+              externalUrl: origin + "/?room=" + code,
+            }],
+          });
+        }
+        return json({
+          streams: [{
+            name: "Watch Room " + code,
+            title:
+              (state.playing ? "▶ Host playing at " : "⏸ Host paused at ") +
+              fmtTime(state.position) + " — seek there after starting",
+            url: state.url,
+          }],
+        });
+      }
+    }
+
+    // --- Stremio addon: host (private, key in path) ------------------------
+    // /host/:code/:hostKey/manifest.json
+    // /host/:code/:hostKey/player/:type/:videoId/:extra.json
+    if (parts[0] === "host" && parts[1] && parts[2]) {
+      const code = parts[1].toUpperCase();
+      const hostKey = parts[2];
+      if (parts[3] === "manifest.json") {
+        const state = await getRoomState(env, code);
+        if (!state) return json({ error: "room not found" }, 404);
+        return json(manifest(code, true));
+      }
+      if (parts[3] === "catalog" || parts[3] === "meta" || parts[3] === "stream") {
+        // Same answers as the guest addon, under the host path.
+        const rewritten = new URL(request.url);
+        rewritten.pathname = "/room/" + code + "/" + parts.slice(3).join("/");
+        return handleFetch(new Request(rewritten, request), env);
+      }
+      if (parts[3] === "player") {
+        // extraArgs look like: action=start&currentTime=12345&duration=...
+        const extra = (parts[6] || "").replace(/\.json$/, "");
+        const params = new URLSearchParams(extra);
+        const action = params.get("action");
+        const currentTimeMs = Number(params.get("currentTime"));
+        const patch = { hostKey, nowPlayingId: parts[5] || null };
+        if (action === "start") patch.playing = true;
+        else if (action === "pause" || action === "stop") patch.playing = false;
+        if (Number.isFinite(currentTimeMs)) patch.position = currentTimeMs / 1000;
+        const res = await roomStub(env, code).fetch("https://room/host-state", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        // Stremio ignores this response; answer 200 either way it can parse.
+        return json({ ok: res.ok });
+      }
+    }
+
+    return json({ error: "not found" }, 404);
+}
+
+export default { fetch: handleFetch };
+
+// ---------------------------------------------------------------------------
+// Web page (single file, no build step)
+// ---------------------------------------------------------------------------
+const PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch Room</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background:#0d0f14; color:#eef1f6; }
+  main { max-width: 880px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 28px; margin: 8px 0 4px; }
+  .sub { color:#9aa6b8; margin: 0 0 20px; line-height:1.45; }
+  .card { background:#161a22; border:1px solid #262d3b; border-radius:14px; padding:18px; margin:14px 0; }
+  label { display:block; font-size:13px; color:#9aa6b8; margin:12px 0 6px; }
+  input { width:100%; padding:12px; border-radius:10px; border:1px solid #2c3547;
+          background:#0d0f14; color:#eef1f6; font-size:16px; }
+  input.code { text-transform: uppercase; letter-spacing: 4px; font-size:22px; text-align:center; }
+  button { padding:12px 18px; border:0; border-radius:10px; background:#e50914; color:#fff;
+           font-size:16px; font-weight:600; cursor:pointer; margin-top:14px; }
+  button.secondary { background:#262d3b; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .bigcode { font-size:44px; font-weight:800; letter-spacing:8px; text-align:center; margin:6px 0; }
+  .linkbox { display:flex; gap:8px; margin-top:8px; }
+  .linkbox input { font-size:13px; }
+  .linkbox button { margin-top:0; padding:10px 14px; font-size:14px; white-space:nowrap; }
+  .warn { color:#ffb020; font-size:13px; line-height:1.45; }
+  .err { color:#ff6b6b; min-height:20px; margin-top:10px; }
+  video { width:100%; background:#000; border-radius:12px; aspect-ratio:16/9; }
+  .statusbar { display:flex; gap:14px; flex-wrap:wrap; color:#9aa6b8; font-size:14px; margin:10px 2px; }
+  .statusbar b { color:#eef1f6; }
+  .hidden { display:none !important; }
+  #tapOverlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+                background:rgba(0,0,0,.55); border-radius:12px; font-size:20px; font-weight:700; cursor:pointer; }
+  .videowrap { position:relative; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎬 Watch Room</h1>
+  <p class="sub">Create a room, share the code. Guests join and the host's play / pause / seek
+  controls everyone, in sync. Works with a direct video link (MP4, WebM or HLS .m3u8).</p>
+
+  <section id="home">
+    <div class="card">
+      <h2 style="margin:0">Create a room (host)</h2>
+      <label>Movie / video title</label>
+      <input id="createTitle" placeholder="e.g. Big Buck Bunny">
+      <label>Direct video URL</label>
+      <input id="createUrl" placeholder="https://…/movie.mp4 or https://…/stream.m3u8">
+      <button id="createBtn">Create room</button>
+      <div class="err" id="createErr"></div>
+    </div>
+    <div class="card">
+      <h2 style="margin:0">Join a room (guest)</h2>
+      <label>Room code</label>
+      <input id="joinCode" class="code" maxlength="6" placeholder="ABC123">
+      <button id="joinBtn">Join room</button>
+      <div class="err" id="joinErr"></div>
+    </div>
+  </section>
+
+  <section id="created" class="hidden">
+    <div class="card">
+      <div style="text-align:center;color:#9aa6b8">Your room code</div>
+      <div class="bigcode" id="createdCode"></div>
+      <label>Guest link (web room — full play/pause sync)</label>
+      <div class="linkbox"><input id="guestLink" readonly><button class="secondary" data-copy="guestLink">Copy</button></div>
+      <label>Guest Stremio addon (install link — plays the host's stream; pause sync is web-only)</label>
+      <div class="linkbox"><input id="guestAddon" readonly><button class="secondary" data-copy="guestAddon">Copy</button></div>
+      <label>Your private host Stremio addon (lets Stremio report your play/pause to the room)</label>
+      <div class="linkbox"><input id="hostAddon" readonly><button class="secondary" data-copy="hostAddon">Copy</button></div>
+      <p class="warn">⚠️ Never share the host addon link — anyone with it can control the room.</p>
+      <button id="enterHostBtn">Enter room as host →</button>
+    </div>
+  </section>
+
+  <section id="room" class="hidden">
+    <div class="card">
+      <h2 id="roomTitle" style="margin:0 0 10px"></h2>
+      <div class="videowrap">
+        <video id="video" playsinline></video>
+        <div id="tapOverlay" class="hidden">▶ Tap to sync &amp; play</div>
+      </div>
+      <div class="statusbar">
+        <span>Room <b id="roomCode"></b></span>
+        <span id="roleLabel"></span>
+        <span>👥 <b id="guestCount">1</b> watching</span>
+        <span id="playState"></span>
+        <span id="syncState"></span>
+      </div>
+      <div class="row">
+        <button class="secondary" id="muteBtn">🔊 Sound on/off</button>
+        <button class="secondary" id="fsBtn">⛶ Fullscreen</button>
+        <button class="secondary hidden" id="resyncBtn">⟳ Resync to host</button>
+        <button class="secondary" id="leaveBtn">Leave</button>
+      </div>
+      <div id="hostTools" class="hidden">
+        <label>Change video URL (guests switch too)</label>
+        <div class="linkbox">
+          <input id="changeUrl" placeholder="https://…/movie.mp4">
+          <button class="secondary" id="changeUrlBtn">Set video</button>
+        </div>
+        <p class="sub" style="margin-top:12px">You control everyone: press play, pause, or seek
+        on the video above and all guests follow. Or watch in Stremio with your private host
+        addon installed — your Stremio play/pause will drive this room too.</p>
+      </div>
+      <p class="sub hidden" id="guestNote" style="margin-top:12px">You're synced to the host.
+      When the host pauses, you pause. When they play, you play.</p>
+      <div class="err" id="roomErr"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var room = null;       // { code, role, hostKey }
+var ws = null;
+var lastState = null;  // last server state
+var clockOffset = 0;   // serverTime - clientTime (rough)
+var applyingRemote = false;
+var hls = null;
+var currentSrc = "";
+
+function show(id) {
+  ["home", "created", "room"].forEach(function (s) {
+    $(s).classList.toggle("hidden", s !== id);
+  });
+}
+
+document.querySelectorAll("[data-copy]").forEach(function (btn) {
+  btn.addEventListener("click", function () {
+    var input = $(btn.getAttribute("data-copy"));
+    input.select();
+    if (navigator.clipboard) navigator.clipboard.writeText(input.value);
+    btn.textContent = "Copied ✓";
+    setTimeout(function () { btn.textContent = "Copy"; }, 1500);
+  });
+});
+
+$("createBtn").addEventListener("click", function () {
+  $("createErr").textContent = "";
+  fetch("/api/rooms", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: $("createTitle").value, url: $("createUrl").value.trim() })
+  }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) { $("createErr").textContent = res.d.error || "Could not create room."; return; }
+      localStorage.setItem("watchroom-host-" + res.d.code, res.d.hostKey);
+      $("createdCode").textContent = res.d.code;
+      $("guestLink").value = res.d.roomUrl;
+      $("guestAddon").value = res.d.stremioManifest;
+      $("hostAddon").value = res.d.hostStremioManifest;
+      room = { code: res.d.code, role: "host", hostKey: res.d.hostKey };
+      show("created");
+    })
+    .catch(function () { $("createErr").textContent = "Network error — try again."; });
+});
+
+$("enterHostBtn").addEventListener("click", function () { enterRoom(room.code, "host", room.hostKey); });
+
+$("joinBtn").addEventListener("click", function () {
+  var code = $("joinCode").value.trim().toUpperCase();
+  if (code.length !== 6) { $("joinErr").textContent = "Enter the 6-character room code."; return; }
+  var savedKey = localStorage.getItem("watchroom-host-" + code);
+  enterRoom(code, savedKey ? "host" : "guest", savedKey || null);
+});
+
+function enterRoom(code, role, hostKey) {
+  fetch("/api/rooms/" + code).then(function (r) {
+    if (!r.ok) throw new Error("not found");
+    return r.json();
+  }).then(function () {
+    room = { code: code, role: role, hostKey: hostKey };
+    history.replaceState(null, "", "/?room=" + code);
+    show("room");
+    $("roomCode").textContent = code;
+    $("roleLabel").innerHTML = role === "host" ? "You are the <b>host</b>" : "You are a <b>guest</b>";
+    $("hostTools").classList.toggle("hidden", role !== "host");
+    $("guestNote").classList.toggle("hidden", role === "host");
+    $("resyncBtn").classList.toggle("hidden", role === "host");
+    $("video").controls = role === "host";
+    connectWs();
+  }).catch(function () {
+    $("joinErr").textContent = "Room not found. Check the code — rooms expire after a day idle.";
+    show("home");
+  });
+}
+
+function connectWs() {
+  var proto = location.protocol === "https:" ? "wss:" : "ws:";
+  var q = "?role=" + room.role + (room.role === "host" ? "&key=" + encodeURIComponent(room.hostKey) : "");
+  ws = new WebSocket(proto + "//" + location.host + "/api/rooms/" + room.code + "/ws" + q);
+  ws.addEventListener("message", function (ev) {
+    var msg = JSON.parse(ev.data);
+    if (msg.type === "presence") { $("guestCount").textContent = msg.guests; return; }
+    if (msg.type === "state") {
+      if (msg.guests) $("guestCount").textContent = msg.guests;
+      applyState(msg.state);
+    }
+  });
+  ws.addEventListener("close", function () {
+    if (room) setTimeout(connectWs, 2000); // auto-reconnect; server resends state
+  });
+  // Host heartbeat: keeps guests locked even after buffering/drift.
+  setInterval(function () {
+    if (!room || !ws || ws.readyState !== 1) return;
+    if (room.role === "host") sendHostState();
+    else ws.send(JSON.stringify({ type: "ping" }));
+  }, 4000);
+}
+
+function sendHostState(extra) {
+  if (!ws || ws.readyState !== 1 || room.role !== "host") return;
+  var v = $("video");
+  var msg = { type: "host-state", playing: !v.paused && !v.ended, position: v.currentTime || 0 };
+  if (extra) for (var k in extra) msg[k] = extra[k];
+  ws.send(JSON.stringify(msg));
+}
+
+function targetPosition(state) {
+  if (!state.playing) return state.position;
+  var serverNow = Date.now() + clockOffset;
+  return state.position + Math.max(0, (serverNow - state.sampledAt) / 1000);
+}
+
+function setSource(url) {
+  if (!url || url === currentSrc) return;
+  currentSrc = url;
+  var v = $("video");
+  if (hls) { hls.destroy(); hls = null; }
+  if (/\\.m3u8(\\?|$)/i.test(url) && !v.canPlayType("application/vnd.apple.mpegurl") && window.Hls && Hls.isSupported()) {
+    hls = new Hls();
+    hls.loadSource(url);
+    hls.attachMedia(v);
+  } else {
+    v.src = url;
+  }
+}
+
+function applyState(state) {
+  lastState = state;
+  clockOffset = state.serverTime - Date.now();
+  $("roomTitle").textContent = state.title || ("Watch Room " + state.code);
+  $("playState").innerHTML = state.playing ? "▶ <b>Playing</b>" : "⏸ <b>Paused</b>";
+  if (!state.url) {
+    $("roomErr").textContent = room.role === "host"
+      ? "Set a video URL below so guests have something to watch."
+      : "Waiting for the host to set a video…";
+    return;
+  }
+  $("roomErr").textContent = "";
+  setSource(state.url);
+  if (room.role === "host") return; // host drives; never fight their player
+
+  var v = $("video");
+  var target = targetPosition(state);
+  applyingRemote = true;
+  if (Math.abs((v.currentTime || 0) - target) > 1.5) {
+    try { v.currentTime = target; } catch (e) {}
+  }
+  if (state.playing && v.paused) {
+    var p = v.play();
+    if (p && p.catch) p.catch(function () { $("tapOverlay").classList.remove("hidden"); });
+  } else if (!state.playing && !v.paused) {
+    v.pause();
+    try { v.currentTime = target; } catch (e) {}
+  }
+  $("syncState").textContent = "synced ✓";
+  setTimeout(function () { applyingRemote = false; }, 300);
+}
+
+// Host player events -> room
+["play", "pause", "seeked"].forEach(function (evt) {
+  $("video").addEventListener(evt, function () {
+    if (room && room.role === "host" && !applyingRemote) sendHostState();
+  });
+});
+
+$("tapOverlay").addEventListener("click", function () {
+  $("tapOverlay").classList.add("hidden");
+  var v = $("video");
+  if (lastState) { try { v.currentTime = targetPosition(lastState); } catch (e) {} }
+  v.play();
+});
+
+$("muteBtn").addEventListener("click", function () {
+  var v = $("video");
+  v.muted = !v.muted;
+  if (!v.muted && v.paused && lastState && lastState.playing) v.play();
+});
+$("fsBtn").addEventListener("click", function () {
+  var v = $("video");
+  if (v.requestFullscreen) v.requestFullscreen();
+  else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+});
+$("resyncBtn").addEventListener("click", function () {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "sync-request" }));
+  if (lastState) applyState(lastState);
+});
+$("changeUrlBtn").addEventListener("click", function () {
+  var url = $("changeUrl").value.trim();
+  if (!url) return;
+  setSource(url);
+  sendHostState({ url: url, position: 0, playing: false });
+});
+$("leaveBtn").addEventListener("click", function () {
+  room = null;
+  if (ws) ws.close();
+  $("video").pause();
+  history.replaceState(null, "", "/");
+  show("home");
+});
+
+// Deep link: /?room=CODE
+var params = new URLSearchParams(location.search);
+var linked = (params.get("room") || "").toUpperCase();
+if (linked.length === 6) {
+  $("joinCode").value = linked;
+  var saved = localStorage.getItem("watchroom-host-" + linked);
+  enterRoom(linked, saved ? "host" : "guest", saved || null);
+}
+</script>
+</body>
+</html>`;
