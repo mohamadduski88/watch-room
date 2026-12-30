@@ -235,9 +235,9 @@ export class Room {
       if (path === "/sites-config/remove" && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         if (!(await checkAdmin(body.adminKey))) return json({ error: "Invalid admin key." }, 403);
-        const target = (body.url || "").toString().trim();
+        const targets = new Set(Array.isArray(body.urls) ? body.urls.map(String) : [(body.url || "").toString().trim()]);
         const current = await getSites();
-        const next = current.filter((s) => s.url !== target);
+        const next = current.filter((s) => !targets.has(s.url));
         await this.state.storage.put("recommendedSites", next);
         return json({ ok: true, sites: next });
       }
@@ -413,7 +413,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.11.0",
+    version: "1.12.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -472,7 +472,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.11.0",
+        version: "1.12.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1093,11 +1093,13 @@ const PAGE = `<!doctype html>
         </div>
         <div id="sitePicker" class="site-picker hidden">
           <div class="site-picker-head">
-            <input id="siteFilter" placeholder="Filter saved websites...">
+            <input id="siteFilter" placeholder="Search websites...">
             <button class="secondary" id="adminToggleBtn" type="button">Admin</button>
             <button class="secondary" id="siteCloseBtn" type="button">Close</button>
           </div>
+          <div id="siteCats" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0"></div>
           <div id="siteGrid" class="site-grid"></div>
+          <button class="secondary hidden" id="removeSelectedBtn" type="button" style="margin-top:10px">🗑️ Remove selected</button>
           <div id="adminPanel" class="admin-panel hidden">
             <div id="adminAuthBox">
               <div class="admin-row">
@@ -1636,13 +1638,39 @@ function openSitePicker() {
 function closeSitePicker() {
   $("sitePicker").classList.add("hidden");
 }
+var siteCat = "All";
+var selectedSites = {};
+function siteCategory(item) {
+  var h = ((item.label || "") + " " + (item.url || "")).toLowerCase();
+  if (h.indexOf("youtube") !== -1 || h.indexOf("youtu.be") !== -1) return "▶️ YouTube";
+  if (/spotify|soundcloud|music|anghami|deezer|tidal|bandcamp/.test(h)) return "🎵 Music";
+  if (/vimeo|twitch|dailymotion|video|watch|stream|tv/.test(h)) return "🎬 Video";
+  return "🌐 Other";
+}
+function renderSiteCats() {
+  var cats = ["All", "🎵 Music", "▶️ YouTube", "🎬 Video", "🌐 Other"];
+  var box = $("siteCats");
+  box.innerHTML = "";
+  cats.forEach(function (c) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary";
+    b.style.margin = "0";
+    b.style.padding = "7px 12px";
+    if (c === siteCat) { b.style.background = "#6c5cff"; b.style.color = "#fff"; }
+    b.textContent = c;
+    b.addEventListener("click", function () { siteCat = c; renderSiteGrid($("siteFilter").value); });
+    box.appendChild(b);
+  });
+}
 function renderSiteGrid(filterText) {
+  renderSiteCats();
   var q = (filterText || "").trim().toLowerCase();
   var grid = $("siteGrid");
   grid.innerHTML = "";
   var matches = recommendedSites.filter(function (item) {
     var hay = ((item.label || "") + " " + (item.url || "")).toLowerCase();
-    return !q || hay.indexOf(q) !== -1;
+    return (!q || hay.indexOf(q) !== -1) && (siteCat === "All" || siteCategory(item) === siteCat);
   });
   if (!matches.length) {
     var empty = document.createElement("span");
@@ -1668,6 +1696,17 @@ function renderSiteGrid(filterText) {
       setSource(item.url);
       sendHostState({ url: item.url, position: 0, playing: false });
     });
+    if (adminUnlocked) {
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = !!selectedSites[item.url];
+      cb.style.width = "20px"; cb.style.height = "20px";
+      cb.addEventListener("change", function () {
+        if (cb.checked) selectedSites[item.url] = true; else delete selectedSites[item.url];
+        updateRemoveSelected();
+      });
+      wrap.appendChild(cb);
+    }
     wrap.appendChild(btn);
     if (adminUnlocked) {
       var del = document.createElement("button");
@@ -1708,6 +1747,27 @@ $("browserSites").addEventListener("click", function () {
 $("siteCloseBtn").addEventListener("click", closeSitePicker);
 $("siteFilter").addEventListener("input", function () {
   renderSiteGrid(this.value);
+});
+function updateRemoveSelected() {
+  var n = Object.keys(selectedSites).length;
+  var b = $("removeSelectedBtn");
+  b.classList.toggle("hidden", !(adminUnlocked && n));
+  b.textContent = "🗑️ Remove selected (" + n + ")";
+}
+$("removeSelectedBtn").addEventListener("click", function () {
+  var urls = Object.keys(selectedSites);
+  if (!urls.length) return;
+  fetch("/api/sites", {
+    method: "DELETE",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ adminKey: adminKey, urls: urls })
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    recommendedSites = d.sites || [];
+    selectedSites = {};
+    renderSiteGrid($("siteFilter").value);
+    updateRemoveSelected();
+    setAdminStatus("Removed " + urls.length + " sites.", "ok");
+  });
 });
 $("adminToggleBtn").addEventListener("click", function () {
   $("adminPanel").classList.toggle("hidden");
@@ -1890,7 +1950,7 @@ $("chatToggleBtn").addEventListener("click", function () {
 
 
 // --- Install as app (PWA) -------------------------------------------------
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(function () {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js?v=3").catch(function () {});
 var installPrompt = null;
 window.addEventListener("beforeinstallprompt", function (e) {
   e.preventDefault();
