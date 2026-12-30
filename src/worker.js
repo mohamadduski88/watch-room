@@ -161,6 +161,95 @@ export class Room {
     const path = url.pathname;
     await this.load();
 
+    // Global recommended-sites store (stored in dedicated DO "__global_sites__").
+    if (path.startsWith("/sites-config")) {
+      const envAdminKey = this.env && typeof this.env.ADMIN_KEY === "string" ? this.env.ADMIN_KEY.trim() : "";
+      const storedHash = (await this.state.storage.get("adminKeyHash")) || "";
+      const adminConfigured = Boolean(envAdminKey || storedHash);
+      const getSites = async () => (await this.state.storage.get("recommendedSites")) || [];
+      const checkAdmin = async (key) => {
+        if (!key || typeof key !== "string") return false;
+        const candidate = key.trim();
+        if (!candidate) return false;
+        if (envAdminKey) return (await sha256(candidate)) === (await sha256(envAdminKey));
+        if (!storedHash) return false;
+        return (await sha256(candidate)) === storedHash;
+      };
+      const normalizeSite = (raw) => {
+        if (!raw) return null;
+        let urlStr = "";
+        let labelStr = "";
+        if (typeof raw === "string") {
+          urlStr = raw.trim();
+        } else if (typeof raw === "object") {
+          urlStr = (raw.url || "").toString().trim();
+          labelStr = (raw.label || "").toString().trim();
+        }
+        if (!urlStr) return null;
+        if (!/^https?:\/\//i.test(urlStr)) urlStr = "https://" + urlStr;
+        if (!validVideoUrl(urlStr)) return null;
+        try {
+          const parsed = new URL(urlStr);
+          const cleanUrl = parsed.href;
+          const cleanLabel = (labelStr || parsed.hostname.replace(/^www\./i, "")).slice(0, 80);
+          return { url: cleanUrl, label: cleanLabel };
+        } catch {
+          return null;
+        }
+      };
+
+      if (path === "/sites-config" && request.method === "GET") {
+        return json({ sites: await getSites(), adminConfigured });
+      }
+      if (path === "/sites-config/setup" && request.method === "POST") {
+        if (adminConfigured) return json({ error: "Admin key is already configured." }, 409);
+        const body = await request.json().catch(() => ({}));
+        const key = (body.adminKey || "").toString().trim();
+        if (key.length < 4) return json({ error: "Admin key must be at least 4 characters." }, 400);
+        await this.state.storage.put("adminKeyHash", await sha256(key));
+        return json({ ok: true, adminConfigured: true });
+      }
+      if (path === "/sites-config/verify" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const ok = await checkAdmin(body.adminKey);
+        return json({ ok, adminConfigured }, ok ? 200 : 403);
+      }
+      if (path === "/sites-config/add" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        if (!(await checkAdmin(body.adminKey))) return json({ error: "Invalid admin key." }, 403);
+        const incoming = Array.isArray(body.sites) ? body.sites : (body.url ? [body] : []);
+        const current = await getSites();
+        const seen = new Set(current.map((s) => s.url));
+        let added = 0;
+        for (const item of incoming) {
+          const norm = normalizeSite(item);
+          if (norm && !seen.has(norm.url)) {
+            current.push(norm);
+            seen.add(norm.url);
+            added++;
+          }
+        }
+        await this.state.storage.put("recommendedSites", current);
+        return json({ ok: true, added, sites: current });
+      }
+      if (path === "/sites-config/remove" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        if (!(await checkAdmin(body.adminKey))) return json({ error: "Invalid admin key." }, 403);
+        const target = (body.url || "").toString().trim();
+        const current = await getSites();
+        const next = current.filter((s) => s.url !== target);
+        await this.state.storage.put("recommendedSites", next);
+        return json({ ok: true, sites: next });
+      }
+      if (path === "/sites-config/clear" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        if (!(await checkAdmin(body.adminKey))) return json({ error: "Invalid admin key." }, 403);
+        await this.state.storage.put("recommendedSites", []);
+        return json({ ok: true, sites: [] });
+      }
+      return json({ error: "not found" }, 404);
+    }
+
     // Per-device cache for auto-created rooms (Android create flow).
     if (path === "/device-cache") {
       if (request.method === "POST") {
@@ -317,7 +406,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.7.1",
+    version: "1.8.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -357,7 +446,7 @@ async function handleFetch(request, env) {
       return new Response(null, {
         headers: {
           "access-control-allow-origin": "*",
-          "access-control-allow-methods": "GET,POST,OPTIONS",
+          "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
           "access-control-allow-headers": "content-type",
         },
       });
@@ -376,7 +465,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.7.1",
+        version: "1.8.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -500,6 +589,40 @@ async function handleFetch(request, env) {
       if (id === "watchroom:join") return json({ streams: [joinStream] });
       if (id.startsWith("tt")) return json({ streams: [createStream, joinStream] });
       return json({ streams: [] });
+    }
+
+    // --- API: recommended sites (admin-managed) ----------------------------
+    if (parts[0] === "api" && parts[1] === "sites" && parts.length === 2) {
+      const store = roomStub(env, "__global_sites__");
+      if (request.method === "GET") {
+        return store.fetch("https://sites/sites-config");
+      }
+      if (request.method === "POST") {
+        return store.fetch("https://sites/sites-config/add", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: await request.text(),
+        });
+      }
+      if (request.method === "DELETE") {
+        const body = await request.json().catch(() => ({}));
+        const endpoint = body.all ? "/sites-config/clear" : "/sites-config/remove";
+        return store.fetch("https://sites" + endpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      }
+    }
+    if (parts[0] === "api" && parts[1] === "admin" && parts.length === 3 && request.method === "POST") {
+      const store = roomStub(env, "__global_sites__");
+      if (parts[2] === "setup" || parts[2] === "verify") {
+        return store.fetch("https://sites/sites-config/" + parts[2], {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: await request.text(),
+        });
+      }
     }
 
     // --- API ---------------------------------------------------------------
@@ -817,6 +940,30 @@ const PAGE = `<!doctype html>
   #tapOverlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
                 background:rgba(0,0,0,.55); border-radius:12px; font-size:20px; font-weight:700; cursor:pointer; }
   .videowrap { position:relative; }
+  .site-picker { margin-top:10px; background:#0d0f14; border:1px solid #2c3547; border-radius:12px; padding:12px; }
+  .site-picker-head { display:flex; gap:8px; align-items:center; margin-bottom:10px; }
+  .site-picker-head input { flex:1; font-size:13px; padding:8px 10px; }
+  .site-picker-head button { margin-top:0; padding:7px 11px; font-size:13px; }
+  .site-grid { display:flex; flex-wrap:wrap; gap:6px; max-height:220px; overflow-y:auto; padding-right:2px; }
+  .site-chip { margin:0; padding:7px 11px; font-size:13px; font-weight:500; background:#1b212e;
+               border:1px solid #2b3346; border-radius:8px; color:#eef1f6; cursor:pointer; }
+  .site-chip:hover { background:#273145; border-color:#4b5c7d; }
+  .site-note { color:#9aa6b8; font-size:12px; margin:8px 0 0; line-height:1.4; }
+  .browser-hint { color:#9aa6b8; font-size:12px; margin:6px 2px 0; }
+  .site-item { display:inline-flex; align-items:center; gap:0; }
+  .site-del { margin:0 0 0 2px; padding:7px 8px; font-size:12px; background:#2a1920; border:1px solid #592634;
+              border-radius:8px; color:#ff8090; cursor:pointer; }
+  .site-del:hover { background:#44202b; }
+  .admin-panel { margin-top:10px; padding-top:10px; border-top:1px solid #262d3b; }
+  .admin-panel textarea { width:100%; min-height:76px; padding:9px 10px; border-radius:8px;
+                          border:1px solid #2c3547; background:#141820; color:#eef1f6;
+                          font-size:13px; font-family:inherit; resize:vertical; margin-top:6px; }
+  .admin-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
+  .admin-row input { flex:1; min-width:140px; font-size:13px; padding:8px 10px; }
+  .admin-row button { margin-top:0; padding:8px 12px; font-size:13px; }
+  .admin-status { font-size:12px; margin-top:6px; min-height:16px; color:#9aa6b8; }
+  .admin-status.ok { color:#4ade80; }
+  .admin-status.err { color:#ff6b6b; }
 </style>
 </head>
 <body>
@@ -861,6 +1008,7 @@ const PAGE = `<!doctype html>
       </div>
       <div id="browserBar" class="hidden" style="display:flex;gap:6px;align-items:center;background:#1b212e;border:1px solid #2b3346;border-bottom:0;border-radius:12px 12px 0 0;padding:8px">
         <button class="secondary" id="browserReload" style="margin:0;padding:8px 12px" title="Reload">⟳</button>
+        <button class="secondary" id="browserSites" style="margin:0;padding:8px 12px" title="Browse recommended sites">Sites</button>
         <input id="browserUrl" readonly style="flex:1;font-size:13px;padding:9px 12px">
         <button class="secondary" id="browserOpen" style="margin:0;padding:8px 12px" title="Open in new tab">↗ Open</button>
         <button class="secondary" id="browserFs" style="margin:0;padding:8px 12px" title="Fullscreen">⛶</button>
@@ -884,13 +1032,42 @@ const PAGE = `<!doctype html>
         <button class="secondary" id="leaveBtn">Leave</button>
       </div>
       <div id="hostTools" class="hidden">
-        <label>Paste a video link — YouTube, Vimeo, MP4, HLS, any site…</label>
+        <label>Paste a video link — or click the box to pick a website</label>
         <div class="linkbox">
-          <input id="changeUrl" placeholder="Paste a YouTube / video link here">
-          <button class="secondary" id="changeUrlBtn">Play for everyone</button>
+          <input id="changeUrl" placeholder="Click for recommended sites, or paste a video link">
+          <button class="secondary" id="sitesToggleBtn" type="button">Sites ▾</button>
+          <button class="secondary" id="changeUrlBtn" type="button">Play for everyone</button>
         </div>
-        <p class="sub" style="margin-top:12px">The video opens for you and all guests.
-        You press play/pause/seek — everyone follows in sync.</p>
+        <div id="sitePicker" class="site-picker hidden">
+          <div class="site-picker-head">
+            <input id="siteFilter" placeholder="Filter saved websites...">
+            <button class="secondary" id="adminToggleBtn" type="button">Admin</button>
+            <button class="secondary" id="siteCloseBtn" type="button">Close</button>
+          </div>
+          <div id="siteGrid" class="site-grid"></div>
+          <div id="adminPanel" class="admin-panel hidden">
+            <div id="adminAuthBox">
+              <div class="admin-row">
+                <input id="adminKeyInput" type="password" placeholder="Enter admin key">
+                <button id="adminAuthBtn" type="button">Unlock</button>
+              </div>
+              <div id="adminAuthHint" class="site-note"></div>
+            </div>
+            <div id="adminEditBox" class="hidden">
+              <div class="site-note" style="margin-top:0"><b>Admin mode unlocked</b> — paste one website per line (e.g. <code>example.com</code> or <code>https://example.com</code>).</div>
+              <textarea id="adminSitesInput" placeholder="example.com&#10;another-site.org"></textarea>
+              <div class="admin-row">
+                <button id="adminAddSitesBtn" type="button">Add sites</button>
+                <button class="secondary" id="adminClearSitesBtn" type="button">Clear all</button>
+                <button class="secondary" id="adminLockBtn" type="button">Lock</button>
+              </div>
+            </div>
+            <div id="adminStatus" class="admin-status"></div>
+          </div>
+          <p class="site-note">Click any saved site to load it inside your room. Some websites block embedding in a frame — if a page stays blank or refuses to connect, press <b>↗ Open</b> above the player to open it in a new tab.</p>
+        </div>
+        <p class="sub" style="margin-top:12px">The video or site opens for you and all guests.
+        For direct MP4/HLS/YouTube links, play/pause/seek stays synced for everyone.</p>
       </div>
       <p class="sub hidden" id="guestNote" style="margin-top:12px">Waiting for the host to paste a link…
       When they do, the video appears above, synced to them.</p>
@@ -1327,9 +1504,220 @@ $("resyncBtn").addEventListener("click", function () {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "sync-request" }));
   if (lastState) applyState(lastState);
 });
+// --- Admin-managed recommended sites picker --------------------------------
+var recommendedSites = [];
+var adminConfigured = false;
+var adminKey = localStorage.getItem("watchroom-admin-key") || "";
+var adminUnlocked = false;
+
+function setAdminStatus(msg, kind) {
+  var el = $("adminStatus");
+  el.textContent = msg || "";
+  el.className = "admin-status" + (kind ? " " + kind : "");
+}
+
+function updateAdminUi() {
+  $("adminAuthBox").classList.toggle("hidden", adminUnlocked);
+  $("adminEditBox").classList.toggle("hidden", !adminUnlocked);
+  if (!adminConfigured) {
+    $("adminKeyInput").placeholder = "Create your admin key (min 4 chars)";
+    $("adminAuthBtn").textContent = "Set admin key";
+    $("adminAuthHint").textContent = "No admin key is set yet. Pick one now to manage website recommendations.";
+  } else {
+    $("adminKeyInput").placeholder = "Enter admin key";
+    $("adminAuthBtn").textContent = "Unlock";
+    $("adminAuthHint").textContent = "Enter the admin key to add or remove recommended websites.";
+  }
+}
+
+function fetchRecommendedSites() {
+  return fetch("/api/sites").then(function (r) { return r.json(); }).then(function (data) {
+    recommendedSites = Array.isArray(data.sites) ? data.sites : [];
+    adminConfigured = Boolean(data.adminConfigured);
+    if (adminKey && adminConfigured) {
+      fetch("/api/admin/verify", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ adminKey: adminKey })
+      }).then(function (r) { return r.json(); }).then(function (v) {
+        adminUnlocked = Boolean(v.ok);
+        if (!adminUnlocked) { adminKey = ""; localStorage.removeItem("watchroom-admin-key"); }
+        updateAdminUi();
+        renderSiteGrid($("siteFilter").value);
+      }).catch(function () {});
+    } else {
+      updateAdminUi();
+      renderSiteGrid($("siteFilter").value);
+    }
+  }).catch(function () {});
+}
+
+function openSitePicker() {
+  $("sitePicker").classList.remove("hidden");
+  fetchRecommendedSites();
+  renderSiteGrid($("siteFilter").value);
+}
+function closeSitePicker() {
+  $("sitePicker").classList.add("hidden");
+}
+function renderSiteGrid(filterText) {
+  var q = (filterText || "").trim().toLowerCase();
+  var grid = $("siteGrid");
+  grid.innerHTML = "";
+  var matches = recommendedSites.filter(function (item) {
+    var hay = ((item.label || "") + " " + (item.url || "")).toLowerCase();
+    return !q || hay.indexOf(q) !== -1;
+  });
+  if (!matches.length) {
+    var empty = document.createElement("span");
+    empty.className = "site-note";
+    empty.style.margin = "0";
+    empty.textContent = recommendedSites.length
+      ? "No matching sites."
+      : "No saved websites yet. Click Admin to set your key and add recommendations.";
+    grid.appendChild(empty);
+    return;
+  }
+  matches.forEach(function (item) {
+    var wrap = document.createElement("span");
+    wrap.className = "site-item";
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "site-chip";
+    btn.textContent = item.label || item.url;
+    btn.title = item.url;
+    btn.addEventListener("click", function () {
+      $("changeUrl").value = item.url;
+      closeSitePicker();
+      setSource(item.url);
+      sendHostState({ url: item.url, position: 0, playing: false });
+    });
+    wrap.appendChild(btn);
+    if (adminUnlocked) {
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "site-del";
+      del.title = "Remove " + item.url;
+      del.textContent = "×";
+      del.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        fetch("/api/sites", {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ adminKey: adminKey, url: item.url })
+        }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+          .then(function (res) {
+            if (!res.ok) { setAdminStatus(res.d.error || "Could not remove site.", "err"); return; }
+            recommendedSites = res.d.sites || [];
+            renderSiteGrid($("siteFilter").value);
+            setAdminStatus("Removed.", "ok");
+          });
+      });
+      wrap.appendChild(del);
+    }
+    grid.appendChild(wrap);
+  });
+}
+
+$("changeUrl").addEventListener("focus", openSitePicker);
+$("changeUrl").addEventListener("click", openSitePicker);
+$("sitesToggleBtn").addEventListener("click", function () {
+  if ($("sitePicker").classList.contains("hidden")) openSitePicker();
+  else closeSitePicker();
+});
+$("browserSites").addEventListener("click", function () {
+  openSitePicker();
+  $("sitePicker").scrollIntoView({ behavior: "smooth", block: "nearest" });
+});
+$("siteCloseBtn").addEventListener("click", closeSitePicker);
+$("siteFilter").addEventListener("input", function () {
+  renderSiteGrid(this.value);
+});
+$("adminToggleBtn").addEventListener("click", function () {
+  $("adminPanel").classList.toggle("hidden");
+  setAdminStatus("", "");
+  updateAdminUi();
+});
+$("adminAuthBtn").addEventListener("click", function () {
+  var key = $("adminKeyInput").value.trim();
+  if (!key) { setAdminStatus("Enter an admin key first.", "err"); return; }
+  var endpoint = adminConfigured ? "/api/admin/verify" : "/api/admin/setup";
+  fetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ adminKey: key })
+  }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) { setAdminStatus(res.d.error || "Invalid admin key.", "err"); return; }
+      adminConfigured = true;
+      adminUnlocked = true;
+      adminKey = key;
+      localStorage.setItem("watchroom-admin-key", key);
+      $("adminKeyInput").value = "";
+      updateAdminUi();
+      renderSiteGrid($("siteFilter").value);
+      setAdminStatus(endpoint === "/api/admin/setup" ? "Admin key created and unlocked." : "Admin unlocked.", "ok");
+    }).catch(function () {
+      setAdminStatus("Network error — try again.", "err");
+    });
+});
+$("adminAddSitesBtn").addEventListener("click", function () {
+  var raw = $("adminSitesInput").value.trim();
+  if (!raw) { setAdminStatus("Paste at least one website URL.", "err"); return; }
+  var lines = raw.split(/[\\r\\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+  fetch("/api/sites", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ adminKey: adminKey, sites: lines })
+  }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) { setAdminStatus(res.d.error || "Could not add sites.", "err"); return; }
+      recommendedSites = res.d.sites || [];
+      $("adminSitesInput").value = "";
+      renderSiteGrid($("siteFilter").value);
+      setAdminStatus("Added " + res.d.added + " site(s). Total: " + recommendedSites.length + ".", "ok");
+    }).catch(function () {
+      setAdminStatus("Network error — try again.", "err");
+    });
+});
+$("adminClearSitesBtn").addEventListener("click", function () {
+  fetch("/api/sites", {
+    method: "DELETE",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ adminKey: adminKey, all: true })
+  }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) { setAdminStatus(res.d.error || "Could not clear sites.", "err"); return; }
+      recommendedSites = [];
+      renderSiteGrid($("siteFilter").value);
+      setAdminStatus("All sites cleared.", "ok");
+    });
+});
+$("adminLockBtn").addEventListener("click", function () {
+  adminUnlocked = false;
+  adminKey = "";
+  localStorage.removeItem("watchroom-admin-key");
+  updateAdminUi();
+  renderSiteGrid($("siteFilter").value);
+  setAdminStatus("Locked.", "");
+});
+document.addEventListener("click", function (ev) {
+  var tools = $("hostTools");
+  var bSites = $("browserSites");
+  if (!tools || tools.classList.contains("hidden")) return;
+  if (!tools.contains(ev.target) && ev.target !== bSites) {
+    closeSitePicker();
+  }
+});
+
 $("changeUrlBtn").addEventListener("click", function () {
   var url = $("changeUrl").value.trim();
   if (!url) return;
+  if (url.indexOf("http://") !== 0 && url.indexOf("https://") !== 0) {
+    url = "https://" + url;
+    $("changeUrl").value = url;
+  }
+  closeSitePicker();
   setSource(url);
   sendHostState({ url: url, position: 0, playing: false });
 });
