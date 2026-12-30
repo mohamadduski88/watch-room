@@ -317,7 +317,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.5.0",
+    version: "1.6.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -376,7 +376,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.5.0",
+        version: "1.6.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -887,6 +887,7 @@ const PAGE = `<!doctype html>
         <video id="video" playsinline></video>
         <div id="tapOverlay" class="hidden">▶ Tap to sync &amp; play</div>
       </div>
+      <div id="embedWrap" class="hidden" style="aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden"></div>
       <div class="statusbar">
         <span>Room <b id="roomCode"></b></span>
         <span id="roleLabel"></span>
@@ -905,14 +906,13 @@ const PAGE = `<!doctype html>
         <p class="sub">Press it, choose your <b>Stremio window</b>, tick <b>"Share audio"</b> if shown.
         Then play the movie in Stremio — your friend watches your screen live. Pause in Stremio = paused for them too.</p>
         <div class="err" id="shareErr"></div>
-        <label>Or play a direct video link for everyone (MP4/WebM/HLS)</label>
+        <label>Or paste ANY video link — YouTube, Vimeo, MP4, HLS…</label>
         <div class="linkbox">
-          <input id="changeUrl" placeholder="https://…/movie.mp4">
-          <button class="secondary" id="changeUrlBtn">Set video</button>
+          <input id="changeUrl" placeholder="Paste a YouTube / video link here">
+          <button class="secondary" id="changeUrlBtn">Play for everyone</button>
         </div>
-        <p class="sub" style="margin-top:12px">You control everyone: press play, pause, or seek
-        on the video above and all guests follow. Or watch in Stremio with your private host
-        addon installed — your Stremio play/pause will drive this room too.</p>
+        <p class="sub" style="margin-top:12px">The video opens for you and all guests.
+        You press play/pause/seek — everyone follows in sync.</p>
       </div>
       <p class="sub hidden" id="guestNote" style="margin-top:12px">Waiting for the host to share their screen…
       When they start, the movie appears above. Tap the video for sound/fullscreen.</p>
@@ -1206,8 +1206,17 @@ setInterval(function () {
 
 function sendHostState(extra) {
   if (!ws || ws.readyState !== 1 || room.role !== "host") return;
-  var v = $("video");
-  var msg = { type: "host-state", playing: !v.paused && !v.ended, position: v.currentTime || 0 };
+  var msg;
+  if (embedKind === "youtube" && ytPlayer && ytPlayer.getCurrentTime) {
+    msg = {
+      type: "host-state",
+      playing: ytPlayer.getPlayerState && ytPlayer.getPlayerState() === 1,
+      position: ytPlayer.getCurrentTime() || 0
+    };
+  } else {
+    var v = $("video");
+    msg = { type: "host-state", playing: !v.paused && !v.ended, position: v.currentTime || 0 };
+  }
   if (extra) for (var k in extra) msg[k] = extra[k];
   ws.send(JSON.stringify(msg));
 }
@@ -1218,9 +1227,103 @@ function targetPosition(state) {
   return state.position + Math.max(0, (serverNow - state.sampledAt) / 1000);
 }
 
+// --- Universal link player: YouTube / Vimeo / direct file / any embed ----
+var embedKind = null;   // "youtube" | "embed" | "file"
+var ytPlayer = null;
+var ytPendingId = null;
+
+function youtubeId(url) {
+  var markers = ["youtu.be/", "youtube.com/watch?v=", "youtube.com/shorts/", "youtube.com/embed/", "youtube.com/live/"];
+  for (var i = 0; i < markers.length; i++) {
+    var at = url.indexOf(markers[i]);
+    if (at !== -1) {
+      var rest = url.slice(at + markers[i].length);
+      var id = rest.split(/[?&#/]/)[0];
+      if (id.length >= 6) return id;
+    }
+  }
+  return null;
+}
+function vimeoId(url) {
+  var at = url.indexOf("vimeo.com/");
+  if (at === -1) return null;
+  var id = url.slice(at + 10).split(/[?&#/]/)[0];
+  return /^[0-9]+$/.test(id) ? id : null;
+}
+function showEmbed(html) {
+  $("video").classList.add("hidden");
+  var wrap = $("embedWrap");
+  wrap.classList.remove("hidden");
+  wrap.innerHTML = html;
+}
+function showFilePlayer() {
+  $("embedWrap").classList.add("hidden");
+  $("embedWrap").innerHTML = "";
+  $("video").classList.remove("hidden");
+}
+window.onYouTubeIframeAPIReady = function () {
+  if (ytPendingId) createYtPlayer(ytPendingId);
+};
+function createYtPlayer(id) {
+  ytPendingId = id;
+  if (!window.YT || !YT.Player) {
+    if (!document.getElementById("ytApi")) {
+      var s = document.createElement("script");
+      s.id = "ytApi";
+      s.src = "https://www.youtube.com/iframe_api";
+      document.head.appendChild(s);
+    }
+    return;
+  }
+  showEmbed('<div id="ytPlayer" style="width:100%;height:100%"></div>');
+  ytPlayer = new YT.Player("ytPlayer", {
+    videoId: id,
+    width: "100%",
+    height: "100%",
+    playerVars: { rel: 0, playsinline: 1 },
+    events: {
+      onReady: function () {
+        if (room && room.role === "guest" && lastState) applyState(lastState);
+      },
+      onStateChange: function () {
+        if (room && room.role === "host") sendHostState();
+      }
+    }
+  });
+}
 function setSource(url) {
   if (!url || url === currentSrc) return;
   currentSrc = url;
+  var yt = youtubeId(url);
+  if (yt) {
+    embedKind = "youtube";
+    if (ytPlayer && ytPlayer.loadVideoById) {
+      showEmbed('<div id="ytPlayer" style="width:100%;height:100%"></div>');
+      createYtPlayer(yt);
+    } else {
+      createYtPlayer(yt);
+    }
+    return;
+  }
+  var vm = vimeoId(url);
+  if (vm) {
+    embedKind = "embed";
+    showEmbed('<iframe src="https://player.vimeo.com/video/' + vm +
+      '?autoplay=1" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen" allowfullscreen></iframe>');
+    return;
+  }
+  var lower = url.toLowerCase();
+  var isFile = lower.indexOf(".mp4") !== -1 || lower.indexOf(".webm") !== -1 ||
+    lower.indexOf(".m3u8") !== -1 || lower.indexOf(".mov") !== -1;
+  if (!isFile && url.indexOf("http") === 0) {
+    // Any other site link: open it embedded for everyone.
+    embedKind = "embed";
+    showEmbed('<iframe src="' + url.replace(/"/g, "") +
+      '" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen" allowfullscreen></iframe>');
+    return;
+  }
+  embedKind = "file";
+  showFilePlayer();
   var v = $("video");
   if (hls) { hls.destroy(); hls = null; }
   if (/\\.m3u8(\\?|$)/i.test(url) && !v.canPlayType("application/vnd.apple.mpegurl") && window.Hls && Hls.isSupported()) {
@@ -1248,6 +1351,21 @@ function applyState(state) {
   setSource(state.url);
   if (room.role === "host") return; // host drives; never fight their player
 
+  var target0 = targetPosition(state);
+  if (embedKind === "youtube") {
+    if (ytPlayer && ytPlayer.seekTo) {
+      var cur = ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0;
+      if (Math.abs(cur - target0) > 2) ytPlayer.seekTo(target0, true);
+      if (state.playing) ytPlayer.playVideo();
+      else ytPlayer.pauseVideo();
+      $("syncState").textContent = "synced ✓";
+    }
+    return;
+  }
+  if (embedKind === "embed") {
+    $("syncState").textContent = "opened for everyone ✓";
+    return;
+  }
   var v = $("video");
   var target = targetPosition(state);
   applyingRemote = true;
@@ -1274,6 +1392,11 @@ function applyState(state) {
 
 $("tapOverlay").addEventListener("click", function () {
   $("tapOverlay").classList.add("hidden");
+  if (embedKind === "youtube" && ytPlayer) {
+    if (lastState) ytPlayer.seekTo(targetPosition(lastState), true);
+    ytPlayer.playVideo();
+    return;
+  }
   var v = $("video");
   if (lastState) { try { v.currentTime = targetPosition(lastState); } catch (e) {} }
   v.play();
