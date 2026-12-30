@@ -406,7 +406,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.8.0",
+    version: "1.8.1",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -465,7 +465,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.8.0",
+        version: "1.8.1",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1395,7 +1395,7 @@ function setSource(url) {
   if (vm) {
     embedKind = "embed";
     showEmbed('<iframe src="https://player.vimeo.com/video/' + vm +
-      '?autoplay=1" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen" allowfullscreen sandbox="allow-scripts allow-same-origin allow-presentation allow-forms"></iframe>');
+      '?autoplay=1" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen sandbox="allow-scripts allow-same-origin allow-presentation allow-forms allow-modals"></iframe>');
     return;
   }
   var lower = url.toLowerCase();
@@ -1405,7 +1405,7 @@ function setSource(url) {
     // Any other site link: open it embedded for everyone.
     embedKind = "embed";
     showEmbed('<iframe src="' + url.replace(/"/g, "") +
-      '" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen" allowfullscreen sandbox="allow-scripts allow-same-origin allow-presentation allow-forms"></iframe>');
+      '" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen sandbox="allow-scripts allow-same-origin allow-presentation allow-forms allow-modals"></iframe>');
     return;
   }
   embedKind = "file";
