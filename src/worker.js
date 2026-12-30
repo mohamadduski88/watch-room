@@ -276,7 +276,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.0.0",
+    version: "1.2.1",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -296,6 +296,8 @@ function roomMeta(state, origin) {
     id: "watchroom:" + state.code,
     type: "movie",
     name: state.title || "Watch Room " + state.code,
+    poster: origin + "/img/room.png",
+    background: origin + "/img/room.png",
     posterShape: "landscape",
     description:
       status + ". Playing this stream starts it in your Stremio; seek to " +
@@ -333,7 +335,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.2.0",
+        version: "1.2.1",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -359,16 +361,31 @@ async function handleFetch(request, env) {
     // Home-screen row + movie-page entries. Stremio addons cannot add real
     // buttons to the app or player; a catalog row and stream-list entries
     // are the closest surfaces the platform gives an addon.
+    if (parts[0] === "img" && parts[1] && env.ASSETS) {
+      return env.ASSETS.fetch(new Request(origin + "/" + parts[1]));
+    }
     const homeItems = [
       {
         id: "watchroom:create", type: "movie", name: "➕ Create a room",
+        poster: origin + "/img/create.png", background: origin + "/img/create.png",
         posterShape: "landscape", releaseInfo: "Watch Room",
-        description: "Create a Watch Room and get a random code to share with your friend.",
+        description: "Create a Watch Room and get a random code to share with your friend. Tap the stream below to open the create page.",
+        links: [{ name: "➕ Create a room", category: "Watch Room", url: origin + "/" }],
+        videos: [{
+          id: "watchroom:create", title: "➕ Create a room — get a random code",
+          streams: [{ name: "🎬 Watch Room", title: "➕ Create a room — get a random code", externalUrl: origin + "/" }],
+        }],
       },
       {
         id: "watchroom:join", type: "movie", name: "🔑 Enter a room code",
+        poster: origin + "/img/join.png", background: origin + "/img/join.png",
         posterShape: "landscape", releaseInfo: "Watch Room",
-        description: "Enter the host's room code to join their stream in Stremio.",
+        description: "Enter the host's room code to join their stream in Stremio. Tap the stream below to open the enter-code page.",
+        links: [{ name: "🔑 Enter a room code", category: "Watch Room", url: origin + "/configure" }],
+        videos: [{
+          id: "watchroom:join", title: "🔑 Enter a room code — join the host",
+          streams: [{ name: "🎬 Watch Room", title: "🔑 Enter a room code — join the host", externalUrl: origin + "/configure" }],
+        }],
       },
     ];
     if (parts[0] === "catalog" && parts[1] === "movie") {
