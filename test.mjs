@@ -98,9 +98,21 @@ check("wrong host key ignored", state.playing === false && state.position === 65
 
 // 8b. Install-once addon: root manifest is configurable, /configure serves
 const rootManifest = await (await fetch(`${BASE}/manifest.json`)).json();
-check("root manifest configurable (enter room code)",
+check("root manifest configurable + home catalog row",
   rootManifest.behaviorHints?.configurable === true &&
-  rootManifest.behaviorHints?.configurationRequired === true);
+  rootManifest.catalogs?.[0]?.id === "watchroom-home");
+const homeCatalog = await (await fetch(`${BASE}/catalog/movie/watchroom-home.json`)).json();
+check("home row has Create + Enter code items",
+  homeCatalog.metas?.some((m) => m.id === "watchroom:create") &&
+  homeCatalog.metas?.some((m) => m.id === "watchroom:join"));
+const createStream = await (await fetch(`${BASE}/stream/movie/watchroom%3Acreate.json`)).json();
+check("create item opens create page", !!createStream.streams?.[0]?.externalUrl);
+const joinStream = await (await fetch(`${BASE}/stream/movie/watchroom%3Ajoin.json`)).json();
+check("join item opens enter-code page",
+  (joinStream.streams?.[0]?.externalUrl || "").endsWith("/configure"));
+const moviePageStreams = await (await fetch(`${BASE}/stream/movie/tt0111161.json`)).json();
+check("Watch Room entries on every movie page",
+  (moviePageStreams.streams || []).length === 2);
 const configureRes = await fetch(`${BASE}/configure`);
 const configureHtml = await configureRes.text();
 check("configure page asks for room code",

@@ -333,25 +333,69 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.1.0",
+        version: "1.2.0",
         name: "Watch Room",
         description:
-          "Watch together: enter a room code to join the host's stream in Stremio. " +
-          "Pause/seek sync works in the web room — Stremio addons cannot control another player's playback.",
+          "Watch together: a Watch Room row on your Stremio home screen with " +
+          "Create a room / Enter a room code, plus a Watch Room entry on every " +
+          "movie page before you press play. Pause/seek sync works in the web " +
+          "room — Stremio addons cannot add buttons to the player or control " +
+          "another player's playback.",
         types: ["movie", "series"],
-        catalogs: [],
+        catalogs: [{ type: "movie", id: "watchroom-home", name: "🎬 Watch Room" }],
         resources: [
           { name: "catalog", types: ["movie"], idPrefixes: ["watchroom:"] },
           { name: "meta", types: ["movie"], idPrefixes: ["watchroom:"] },
           { name: "stream", types: ["movie", "series"], idPrefixes: ["watchroom:", "tt"] },
         ],
-        behaviorHints: { configurable: true, configurationRequired: true },
+        behaviorHints: { configurable: true, configurationRequired: false },
       });
     }
     if (parts[0] === "configure" && parts.length === 1) {
       return new Response(CONFIGURE_PAGE, {
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
       });
+    }
+    // Home-screen row + movie-page entries. Stremio addons cannot add real
+    // buttons to the app or player; a catalog row and stream-list entries
+    // are the closest surfaces the platform gives an addon.
+    const homeItems = [
+      {
+        id: "watchroom:create", type: "movie", name: "➕ Create a room",
+        posterShape: "landscape", releaseInfo: "Watch Room",
+        description: "Create a Watch Room and get a random code to share with your friend.",
+      },
+      {
+        id: "watchroom:join", type: "movie", name: "🔑 Enter a room code",
+        posterShape: "landscape", releaseInfo: "Watch Room",
+        description: "Enter the host's room code to join their stream in Stremio.",
+      },
+    ];
+    if (parts[0] === "catalog" && parts[1] === "movie") {
+      return json({ metas: homeItems });
+    }
+    if (parts[0] === "meta" && parts[1] === "movie") {
+      const id = (parts[2] || "").replace(/\.json$/, "");
+      const item = homeItems.find((i) => i.id === id);
+      if (!item) return json({ error: "not found" }, 404);
+      return json({ meta: item });
+    }
+    if (parts[0] === "stream" && (parts[1] === "movie" || parts[1] === "series")) {
+      const id = (parts[2] || "").replace(/\.json$/, "");
+      const createStream = {
+        name: "🎬 Watch Room",
+        title: "➕ Create a room — get a random code",
+        externalUrl: origin + "/",
+      };
+      const joinStream = {
+        name: "🎬 Watch Room",
+        title: "🔑 Enter a room code — join the host",
+        externalUrl: origin + "/configure",
+      };
+      if (id === "watchroom:create") return json({ streams: [createStream] });
+      if (id === "watchroom:join") return json({ streams: [joinStream] });
+      if (id.startsWith("tt")) return json({ streams: [createStream, joinStream] });
+      return json({ streams: [] });
     }
 
     // --- API ---------------------------------------------------------------
@@ -685,6 +729,9 @@ const PAGE = `<!doctype html>
       <label>Your private host Stremio addon (lets Stremio report your play/pause to the room)</label>
       <div class="linkbox"><input id="hostAddon" readonly><button class="secondary" data-copy="hostAddon">Copy</button></div>
       <p class="warn">⚠️ Never share the host addon link — anyone with it can control the room.</p>
+      <div class="row">
+        <a id="hostInstallBtn" href="#" style="display:inline-block;padding:12px 18px;border-radius:10px;background:#262d3b;color:#fff;font-weight:600;text-decoration:none;margin-top:14px">Install host addon in Stremio</a>
+      </div>
       <button id="enterHostBtn">Enter room as host →</button>
     </div>
   </section>
@@ -766,6 +813,7 @@ $("createBtn").addEventListener("click", function () {
       $("guestLink").value = res.d.roomUrl;
       $("guestAddon").value = res.d.stremioManifest;
       $("hostAddon").value = res.d.hostStremioManifest;
+      $("hostInstallBtn").href = "stremio://" + res.d.hostStremioManifest.replace(/^https?:\/\//, "");
       room = { code: res.d.code, role: "host", hostKey: res.d.hostKey };
       show("created");
     })
