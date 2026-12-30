@@ -1,4 +1,4 @@
-name = "room"
+name = "watch-room"
 main = "src/worker.js"
 compatibility_date = "2025-06-01"
 
