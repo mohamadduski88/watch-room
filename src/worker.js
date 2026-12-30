@@ -414,7 +414,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.15.1",
+    version: "1.15.2",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -473,7 +473,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.15.1",
+        version: "1.15.2",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1069,6 +1069,7 @@ const PAGE = `<!doctype html>
         <div id="tapOverlay" class="hidden" style="z-index:6">▶ Tap to sync &amp; play</div>
       </div>
       <div id="hostDrawer" class="hidden" style="position:absolute;top:0;left:0;right:0;z-index:9;background:rgba(10,13,20,.92);padding:8px;border-radius:0 0 14px 14px">
+      <button class="secondary" id="drawerCloseBtn" style="margin:0 0 8px;padding:8px 14px;min-height:0">✕ Close</button>
       <div id="browserBar" style="display:flex;gap:6px;align-items:center;background:#1b212e;border:1px solid #2b3346;border-bottom:0;border-radius:12px 12px 0 0;padding:8px">
         <button class="secondary" id="browserReload" style="margin:0;padding:8px 12px" title="Reload">⟳</button>
         <button class="secondary" id="browserSites" style="margin:0;padding:8px 12px" title="Browse recommended sites">Sites</button>
@@ -1438,6 +1439,7 @@ function bringEveryoneHere() {
   currentSrc = null;
   setSource(url);
   sendHostState({ url: url, position: 0, playing: false });
+  $("hostDrawer").classList.add("hidden");
 }
 $("browserGo").addEventListener("click", bringEveryoneHere);
 $("browserUrl").addEventListener("keydown", function (e) {
@@ -1999,6 +2001,14 @@ $("voiceMuteBtn").addEventListener("click", function () {
 });
 $("drawerBtn").addEventListener("click", function () {
   $("hostDrawer").classList.toggle("hidden");
+});
+$("drawerCloseBtn").addEventListener("click", function () {
+  $("hostDrawer").classList.add("hidden");
+});
+document.addEventListener("click", function (e) {
+  var d = $("hostDrawer");
+  if (d.classList.contains("hidden")) return;
+  if (!d.contains(e.target) && e.target !== $("drawerBtn")) d.classList.add("hidden");
 });
 $("chatCloseBtn").addEventListener("click", function () {
   $("chatPanel").classList.add("hidden");
