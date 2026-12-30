@@ -161,6 +161,18 @@ export class Room {
     const path = url.pathname;
     await this.load();
 
+    // Per-device cache for auto-created rooms (Android create flow).
+    if (path === "/device-cache") {
+      if (request.method === "POST") {
+        const body = await request.json().catch(() => null);
+        if (body) await this.state.storage.put("deviceCache", body);
+        return json({ ok: true });
+      }
+      const cached = await this.state.storage.get("deviceCache");
+      if (!cached) return json({ error: "empty" }, 404);
+      return json(cached);
+    }
+
     if (path === "/init" && request.method === "POST") {
       if (this.room) return json({ error: "code taken" }, 409);
       const body = await request.json().catch(() => ({}));
@@ -440,19 +452,24 @@ async function handleFetch(request, env) {
           (request.headers.get("cf-connecting-ip") || "local") + "|" +
           (request.headers.get("user-agent") || "")
         );
-        const cacheKey = new Request(origin + "/__create-cache/" + deviceKey);
+        const cacheStub = roomStub(env, "device-" + deviceKey);
         let created = null;
         try {
-          const hit = await caches.default.match(cacheKey);
-          if (hit) created = await hit.json();
+          const hit = await cacheStub.fetch("https://room/device-cache");
+          if (hit.ok) {
+            const cached = await hit.json();
+            if (Date.now() - (cached.cachedAt || 0) < 10 * 60 * 1000) created = cached;
+          }
         } catch {}
         if (!created || !(await getRoomState(env, created.code))) {
           created = await createRoom(env, origin, "", "");
           if (created) {
             try {
-              await caches.default.put(cacheKey, new Response(JSON.stringify(created), {
-                headers: { "content-type": "application/json", "cache-control": "max-age=600" },
-              }));
+              await cacheStub.fetch("https://room/device-cache", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ ...created, cachedAt: Date.now() }),
+              });
             } catch {}
           }
         }
