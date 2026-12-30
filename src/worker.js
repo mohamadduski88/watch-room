@@ -266,7 +266,9 @@ function manifest(code, isHost) {
   const resources = [
     { name: "catalog", types: ["movie"], idPrefixes: ["watchroom:"] },
     { name: "meta", types: ["movie"], idPrefixes: ["watchroom:"] },
-    { name: "stream", types: ["movie"], idPrefixes: ["watchroom:"] },
+    // "tt" lets the room's stream appear on the actual movie/episode page
+    // in Stremio when the host is watching that title (matched by ID).
+    { name: "stream", types: ["movie", "series"], idPrefixes: ["watchroom:", "tt"] },
   ];
   if (isHost) {
     // Lets Stremio report the host's play/pause/seek to the room.
@@ -321,6 +323,33 @@ async function handleFetch(request, env) {
     // --- Web app -----------------------------------------------------------
     if (parts.length === 0) {
       return new Response(PAGE, {
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+
+    // --- Stremio addon: install once, enter room code ----------------------
+    // Install https://<worker>/manifest.json in Stremio, it opens /configure,
+    // the guest types the room code, and gets their personal install link.
+    if (parts[0] === "manifest.json" && parts.length === 1) {
+      return json({
+        id: "community.watchroom",
+        version: "1.1.0",
+        name: "Watch Room",
+        description:
+          "Watch together: enter a room code to join the host's stream in Stremio. " +
+          "Pause/seek sync works in the web room — Stremio addons cannot control another player's playback.",
+        types: ["movie", "series"],
+        catalogs: [],
+        resources: [
+          { name: "catalog", types: ["movie"], idPrefixes: ["watchroom:"] },
+          { name: "meta", types: ["movie"], idPrefixes: ["watchroom:"] },
+          { name: "stream", types: ["movie", "series"], idPrefixes: ["watchroom:", "tt"] },
+        ],
+        behaviorHints: { configurable: true, configurationRequired: true },
+      });
+    }
+    if (parts[0] === "configure" && parts.length === 1) {
+      return new Response(CONFIGURE_PAGE, {
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
       });
     }
@@ -382,6 +411,12 @@ async function handleFetch(request, env) {
       if (parts[2] === "catalog") return json({ metas: [roomMeta(state, origin)] });
       if (parts[2] === "meta") return json({ meta: roomMeta(state, origin) });
       if (parts[2] === "stream") {
+        // /stream/{type}/{id}.json — for a real title ID (tt…), only answer
+        // when the host is actually watching that exact movie/episode.
+        const requestedId = (parts[4] || "").replace(/\.json$/, "");
+        if (requestedId.startsWith("tt") && state.nowPlayingId !== requestedId) {
+          return json({ streams: [] });
+        }
         if (!state.url) {
           return json({
             streams: [{
@@ -444,6 +479,132 @@ async function handleFetch(request, env) {
 }
 
 export default { fetch: handleFetch };
+
+// ---------------------------------------------------------------------------
+// Stremio configure page: enter a room code, get your install link
+// ---------------------------------------------------------------------------
+const CONFIGURE_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch Room — Stremio setup</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background:#0d0f14; color:#eef1f6; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
+  .sub { color:#9aa6b8; line-height:1.5; }
+  .card { background:#161a22; border:1px solid #262d3b; border-radius:14px; padding:18px; margin:14px 0; }
+  label { display:block; font-size:13px; color:#9aa6b8; margin:12px 0 6px; }
+  input { width:100%; padding:12px; border-radius:10px; border:1px solid #2c3547;
+          background:#0d0f14; color:#eef1f6; font-size:16px; }
+  input.code { text-transform: uppercase; letter-spacing: 4px; font-size:22px; text-align:center; }
+  button, a.btn { display:inline-block; padding:12px 18px; border:0; border-radius:10px;
+    background:#e50914; color:#fff; font-size:16px; font-weight:600; cursor:pointer;
+    margin-top:14px; text-decoration:none; }
+  a.btn.secondary, button.secondary { background:#262d3b; }
+  .err { color:#ff6b6b; min-height:20px; margin-top:10px; }
+  .ok { color:#4ade80; margin-top:10px; }
+  .hidden { display:none !important; }
+  .linkbox { display:flex; gap:8px; margin-top:8px; }
+  .linkbox input { font-size:13px; }
+  .linkbox button { margin-top:0; padding:10px 14px; font-size:14px; white-space:nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎬 Watch Room for Stremio</h1>
+  <p class="sub">Enter the room code the host gave you. You'll get your personal
+  Stremio install link for that room — the host's stream shows up in Stremio,
+  ready to play. For pause/seek sync, use the web room link.</p>
+
+  <div class="card">
+    <h2 style="margin:0">Join a room (guest)</h2>
+    <label>Room code</label>
+    <input id="code" class="code" maxlength="6" placeholder="ABC123">
+    <button id="checkBtn">Continue</button>
+    <div class="err" id="err"></div>
+    <div id="result" class="hidden">
+      <div class="ok" id="found"></div>
+      <div class="row">
+        <a class="btn" id="installApp" href="#">Install in Stremio app</a>
+        <a class="btn secondary" id="installWeb" href="#" target="_blank" rel="noopener">Install in Stremio Web</a>
+      </div>
+      <label>Or paste this manifest URL into Stremio's addon search bar</label>
+      <div class="linkbox"><input id="manifestUrl" readonly><button class="secondary" id="copyBtn">Copy</button></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin:0">I'm the host</h2>
+    <p class="sub">Install your private host addon so Stremio reports your
+    play/pause/seek to the room. Never share this link.</p>
+    <label>Room code</label>
+    <input id="hostCode" class="code" maxlength="6" placeholder="ABC123">
+    <label>Host key (shown when you created the room)</label>
+    <input id="hostKey" placeholder="host key">
+    <button id="hostBtn">Get host install link</button>
+    <div id="hostResult" class="hidden">
+      <div class="row">
+        <a class="btn" id="hostInstallApp" href="#">Install host addon</a>
+      </div>
+      <label>Host manifest URL</label>
+      <div class="linkbox"><input id="hostManifestUrl" readonly><button class="secondary" id="hostCopyBtn">Copy</button></div>
+    </div>
+  </div>
+</main>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+function installLinks(manifestUrl) {
+  return {
+    app: "stremio://" + manifestUrl.replace(/^https?:\\/\\//, ""),
+    web: "https://web.stremio.com/#/addons?addon=" + encodeURIComponent(manifestUrl)
+  };
+}
+$("checkBtn").addEventListener("click", function () {
+  var code = $("code").value.trim().toUpperCase();
+  $("err").textContent = "";
+  $("result").classList.add("hidden");
+  if (code.length !== 6) { $("err").textContent = "Enter the 6-character room code."; return; }
+  fetch("/api/rooms/" + code).then(function (r) {
+    if (!r.ok) throw new Error("not found");
+    return r.json();
+  }).then(function (data) {
+    var manifestUrl = location.origin + "/room/" + code + "/manifest.json";
+    var links = installLinks(manifestUrl);
+    $("found").textContent = "✓ Room found: " + (data.state.title || code) +
+      (data.state.playing ? " — host is playing now" : " — host is paused");
+    $("installApp").href = links.app;
+    $("installWeb").href = links.web;
+    $("manifestUrl").value = manifestUrl;
+    $("result").classList.remove("hidden");
+  }).catch(function () {
+    $("err").textContent = "Room not found. Check the code — rooms expire after a day idle.";
+  });
+});
+$("hostBtn").addEventListener("click", function () {
+  var code = $("hostCode").value.trim().toUpperCase();
+  var key = $("hostKey").value.trim();
+  if (code.length !== 6 || !key) return;
+  var manifestUrl = location.origin + "/host/" + code + "/" + key + "/manifest.json";
+  $("hostInstallApp").href = installLinks(manifestUrl).app;
+  $("hostManifestUrl").value = manifestUrl;
+  $("hostResult").classList.remove("hidden");
+});
+function copyFrom(id, btn) {
+  var input = $(id);
+  input.select();
+  if (navigator.clipboard) navigator.clipboard.writeText(input.value);
+  btn.textContent = "Copied ✓";
+  setTimeout(function () { btn.textContent = "Copy"; }, 1500);
+}
+$("copyBtn").addEventListener("click", function () { copyFrom("manifestUrl", this); });
+$("hostCopyBtn").addEventListener("click", function () { copyFrom("hostManifestUrl", this); });
+</script>
+</body>
+</html>`;
 
 // ---------------------------------------------------------------------------
 // Web page (single file, no build step)

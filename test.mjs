@@ -96,6 +96,25 @@ await sleep(200);
 state = (await (await fetch(`${BASE}/api/rooms/${code}`)).json()).state;
 check("wrong host key ignored", state.playing === false && state.position === 65);
 
+// 8b. Install-once addon: root manifest is configurable, /configure serves
+const rootManifest = await (await fetch(`${BASE}/manifest.json`)).json();
+check("root manifest configurable (enter room code)",
+  rootManifest.behaviorHints?.configurable === true &&
+  rootManifest.behaviorHints?.configurationRequired === true);
+const configureRes = await fetch(`${BASE}/configure`);
+const configureHtml = await configureRes.text();
+check("configure page asks for room code",
+  configureRes.ok && configureHtml.includes("Room code"));
+
+// 8c. Room stream appears on the real title page only while host watches it
+const titleStream = await (await fetch(
+  `${BASE}/room/${code}/stream/movie/tt1254207.json`)).json();
+check("stream on host's current title page",
+  titleStream.streams?.[0]?.url?.endsWith("BigBuckBunny.mp4"));
+const otherStream = await (await fetch(
+  `${BASE}/room/${code}/stream/movie/tt9999999.json`)).json();
+check("no stream on other titles", (otherStream.streams || []).length === 0);
+
 // 9. Unknown room 404s
 const missing = await fetch(`${BASE}/api/rooms/ZZZZZZ`);
 check("unknown room 404", missing.status === 404);
