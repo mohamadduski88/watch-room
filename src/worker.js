@@ -413,7 +413,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.10.0",
+    version: "1.10.1",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -472,7 +472,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.10.0",
+        version: "1.10.1",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1007,7 +1007,7 @@ const PAGE = `<!doctype html>
   <section id="home">
     <div class="card">
       <h2 style="margin:0">Create a room (host)</h2>
-      <p class="sub" style="margin:8px 0 0">Press the button — you get a random code.</p>
+      
       <button id="createBtn" style="width:100%;font-size:18px;padding:16px">➕ Create room — get my code</button>
       <div class="err" id="createErr"></div>
     </div>
@@ -1020,7 +1020,7 @@ const PAGE = `<!doctype html>
     </div>
     <div class="card" id="installCard">
       <h2 style="margin:0">📱 Install as app</h2>
-      <p class="sub" style="margin:8px 0 0">Put Watch Room on your home screen — opens like a real app.</p>
+      
       <button id="installBtn" style="width:100%;font-size:17px;padding:15px">📲 Install Watch Room</button>
       <p class="sub hidden" id="installHint" style="margin:8px 0 0"></p>
     </div>
@@ -1071,8 +1071,17 @@ const PAGE = `<!doctype html>
         <button class="secondary" id="micBtn">🎙️ Join voice</button>
         <button class="secondary" id="leaveBtn">Leave</button>
       </div>
+      <div style="margin-top:14px;background:#121826;border:1px solid #2b3346;border-radius:14px;padding:12px">
+        <div style="font-weight:700;margin-bottom:8px">💬 Chat</div>
+        <div id="chatList" style="max-height:140px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:14px"></div>
+        <div style="display:flex;gap:6px;margin-top:10px">
+          <input id="chatInput" placeholder="Say something…" maxlength="500" style="flex:1">
+          <button class="secondary" id="chatSend" style="margin:0">Send</button>
+        </div>
+      </div>
+      <div id="voiceAudios"></div>
       <div id="hostTools" class="hidden">
-        <label>Paste a video link — or click the box to pick a website</label>
+        <label>Video link</label>
         <div class="linkbox">
           <input id="changeUrl" placeholder="Click for recommended sites, or paste a video link">
           <button class="secondary" id="sitesToggleBtn" type="button">Sites ▾</button>
@@ -1104,22 +1113,11 @@ const PAGE = `<!doctype html>
             </div>
             <div id="adminStatus" class="admin-status"></div>
           </div>
-          <p class="site-note">Click any saved site to load it inside your room. Some websites block embedding in a frame — if a page stays blank or refuses to connect, press <b>↗ Open</b> above the player to open it in a new tab.</p>
+          
         </div>
-        <p class="sub" style="margin-top:12px">The video or site opens for you and all guests.
-        For direct MP4/HLS/YouTube links, play/pause/seek stays synced for everyone.</p>
+        
       </div>
-      <p class="sub hidden" id="guestNote" style="margin-top:12px">Waiting for the host to paste a link…
-      When they do, the video appears above, synced to them.</p>
-      <div style="margin-top:14px;background:#121826;border:1px solid #2b3346;border-radius:14px;padding:12px">
-        <div style="font-weight:700;margin-bottom:8px">💬 Chat</div>
-        <div id="chatList" style="max-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:14px"></div>
-        <div style="display:flex;gap:6px;margin-top:10px">
-          <input id="chatInput" placeholder="Say something…" maxlength="500" style="flex:1">
-          <button class="secondary" id="chatSend" style="margin:0">Send</button>
-        </div>
-      </div>
-      <div id="voiceAudios"></div>
+      <p class="sub hidden" id="guestNote" style="margin-top:12px"></p>
       <div class="err" id="roomErr"></div>
     </div>
   </section>
