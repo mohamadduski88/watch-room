@@ -413,7 +413,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.10.1",
+    version: "1.11.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -472,7 +472,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.10.1",
+        version: "1.11.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1039,7 +1039,7 @@ const PAGE = `<!doctype html>
   <section id="room" class="hidden">
     <div class="card">
       <h2 id="roomTitle" style="margin:0 0 10px"></h2>
-      <div style="position:relative">
+      <div id="playerWrap" style="position:relative;background:#000;border-radius:12px">
       <div class="videowrap">
         <video id="video" playsinline></video>
         <div id="tapOverlay" class="hidden" style="z-index:6">▶ Tap to sync &amp; play</div>
@@ -1056,6 +1056,19 @@ const PAGE = `<!doctype html>
       <div id="guestLock" class="hidden" style="position:absolute;inset:0;z-index:5;display:flex;align-items:flex-end;justify-content:center;padding:10px;background:transparent;cursor:not-allowed">
         <span style="background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:6px 12px;border-radius:999px">🔒 Host controls playback</span>
       </div>
+      <div style="position:absolute;left:10px;bottom:10px;z-index:8;display:flex;gap:6px">
+        <button class="secondary" id="micBtn" style="margin:0;background:rgba(0,0,0,.65);color:#fff">🎙️ Talk</button>
+        <button class="secondary" id="voiceMuteBtn" style="margin:0;background:rgba(0,0,0,.65);color:#fff">🔊 Voice</button>
+        <button class="secondary" id="chatToggleBtn" style="margin:0;background:rgba(0,0,0,.65);color:#fff">💬 Chat</button>
+      </div>
+      <div id="chatPanel" class="hidden" style="position:absolute;right:0;top:0;bottom:0;z-index:8;width:min(300px,72%);background:rgba(10,13,20,.82);backdrop-filter:blur(4px);display:flex;flex-direction:column;padding:10px">
+        <div style="font-weight:700;color:#fff;margin-bottom:8px">💬 Chat</div>
+        <div id="chatList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:14px;color:#fff"></div>
+        <div style="display:flex;gap:6px;margin-top:10px">
+          <input id="chatInput" placeholder="Say something…" maxlength="500" style="flex:1;min-width:0">
+          <button class="secondary" id="chatSend" style="margin:0">Send</button>
+        </div>
+      </div>
       </div>
       <div class="statusbar">
         <span>Room <b id="roomCode"></b></span>
@@ -1068,16 +1081,7 @@ const PAGE = `<!doctype html>
         <button class="secondary" id="muteBtn">🔊 Sound on/off</button>
         <button class="secondary" id="fsBtn">⛶ Fullscreen</button>
         <button class="secondary hidden" id="resyncBtn">⟳ Resync to host</button>
-        <button class="secondary" id="micBtn">🎙️ Join voice</button>
         <button class="secondary" id="leaveBtn">Leave</button>
-      </div>
-      <div style="margin-top:14px;background:#121826;border:1px solid #2b3346;border-radius:14px;padding:12px">
-        <div style="font-weight:700;margin-bottom:8px">💬 Chat</div>
-        <div id="chatList" style="max-height:140px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:14px"></div>
-        <div style="display:flex;gap:6px;margin-top:10px">
-          <input id="chatInput" placeholder="Say something…" maxlength="500" style="flex:1">
-          <button class="secondary" id="chatSend" style="margin:0">Send</button>
-        </div>
       </div>
       <div id="voiceAudios"></div>
       <div id="hostTools" class="hidden">
@@ -1205,6 +1209,7 @@ function connectWs() {
   ws = new WebSocket(proto + "//" + location.host + "/api/rooms/" + room.code + "/ws" + q);
   ws.addEventListener("open", function () {
     if (room.role === "guest") sendSignal({ kind: "hello" });
+    sendSignal({ kind: "v-hello" });
   });
   ws.addEventListener("message", function (ev) {
     var msg = JSON.parse(ev.data);
@@ -1373,7 +1378,7 @@ function vimeoId(url) {
 }
 function showEmbed(html) {
   $("video").classList.add("hidden");
-  var wrap = $("embedWrap");
+  var wrap = $("playerWrap");
   wrap.classList.remove("hidden");
   wrap.innerHTML = html;
   if (!room || room.role === "host") $("browserBar").classList.remove("hidden");
@@ -1406,7 +1411,7 @@ $("browserUrl").addEventListener("keydown", function (e) {
   if (e.key === "Enter") bringEveryoneHere();
 });
 $("browserFs").addEventListener("click", function () {
-  var wrap = $("embedWrap");
+  var wrap = $("playerWrap");
   if (wrap.requestFullscreen) wrap.requestFullscreen();
 });
 window.onYouTubeIframeAPIReady = function () {
@@ -1567,9 +1572,9 @@ $("muteBtn").addEventListener("click", function () {
   if (!v.muted && v.paused && lastState && lastState.playing) v.play();
 });
 $("fsBtn").addEventListener("click", function () {
-  var v = $("video");
-  if (v.requestFullscreen) v.requestFullscreen();
-  else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+  var w = $("playerWrap");
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (w.requestFullscreen) w.requestFullscreen();
 });
 $("resyncBtn").addEventListener("click", function () {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "sync-request" }));
@@ -1802,6 +1807,7 @@ function addChat(name, text) {
   div.appendChild(document.createTextNode(text));
   $("chatList").appendChild(div);
   $("chatList").scrollTop = $("chatList").scrollHeight;
+  if ($("chatPanel").classList.contains("hidden")) $("chatToggleBtn").textContent = "💬 Chat •";
 }
 function sendChat() {
   var text = $("chatInput").value.trim();
@@ -1818,6 +1824,7 @@ function voicePc(peerId, initiator) {
   var pc = new RTCPeerConnection(rtcConfig);
   voicePeers[peerId] = pc;
   if (micStream) micStream.getTracks().forEach(function (t) { pc.addTrack(t, micStream); });
+  else pc.addTransceiver("audio", { direction: "recvonly" });
   pc.ontrack = function (e) {
     var a = document.createElement("audio");
     a.autoplay = true; a.srcObject = e.streams[0];
@@ -1835,7 +1842,6 @@ function voicePc(peerId, initiator) {
   return pc;
 }
 function onVoiceSignal(d) {
-  if (!voiceOn) return;
   if (d.kind === "v-hello") { voicePc(d.from, true); }
   else if (d.kind === "v-offer" && d.to === myId) {
     var pc = voicePc(d.from, false);
@@ -1850,26 +1856,36 @@ function onVoiceSignal(d) {
   }
 }
 $("micBtn").addEventListener("click", function () {
-  if (voiceOn) {
-    voiceOn = false;
-    if (micStream) micStream.getTracks().forEach(function (t) { t.stop(); });
+  if (micStream) {
+    micStream.getTracks().forEach(function (t) { t.stop(); });
     micStream = null;
-    Object.keys(voicePeers).forEach(function (k) { voicePeers[k].close(); });
-    voicePeers = {};
-    $("voiceAudios").innerHTML = "";
-    $("micBtn").textContent = "🎙️ Join voice";
-    addChat("System", "You left voice.");
+    $("micBtn").textContent = "🎙️ Talk";
     return;
   }
   navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
     micStream = stream;
-    voiceOn = true;
-    $("micBtn").textContent = "🔇 Leave voice";
-    addChat("System", "You're in voice — say yo!");
+    $("micBtn").textContent = "🔴 Talking — tap to stop";
+    Object.keys(voicePeers).forEach(function (peerId) {
+      var pc = voicePeers[peerId];
+      stream.getTracks().forEach(function (t) { pc.addTrack(t, stream); });
+      pc.createOffer().then(function (o) { return pc.setLocalDescription(o); }).then(function () {
+        sendSignal({ kind: "v-offer", to: peerId, sdp: pc.localDescription });
+      }).catch(function () {});
+    });
     sendSignal({ kind: "v-hello" });
   }).catch(function () {
     $("roomErr").textContent = "Mic blocked — allow microphone permission in your browser.";
   });
+});
+var voiceMuted = false;
+$("voiceMuteBtn").addEventListener("click", function () {
+  voiceMuted = !voiceMuted;
+  document.querySelectorAll("#voiceAudios audio").forEach(function (a) { a.muted = voiceMuted; });
+  $("voiceMuteBtn").textContent = voiceMuted ? "🔇 Voice muted" : "🔊 Voice";
+});
+$("chatToggleBtn").addEventListener("click", function () {
+  $("chatPanel").classList.toggle("hidden");
+  $("chatToggleBtn").textContent = "💬 Chat";
 });
 
 
