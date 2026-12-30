@@ -317,7 +317,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.6.1",
+    version: "1.6.2",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -376,7 +376,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.6.1",
+        version: "1.6.2",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1205,6 +1205,16 @@ $("shareBtn").addEventListener("click", function () {
   });
 });
 
+// Guest sees the host's live timestamp, ticking every second.
+setInterval(function () {
+  if (!room || room.role !== "guest" || !lastState || !lastState.url) return;
+  var t = Math.floor(targetPosition(lastState));
+  var mm = Math.floor(t / 60);
+  var ss = ("0" + (t % 60)).slice(-2);
+  $("playState").innerHTML = (lastState.playing ? "▶ Host playing at " : "⏸ Host paused at ") +
+    "<b>" + mm + ":" + ss + "</b>";
+}, 1000);
+
 // Guest keeps saying hello until the host's screen arrives.
 setInterval(function () {
   if (room && room.role === "guest" && !remoteStream) sendSignal({ kind: "hello" });
@@ -1214,11 +1224,15 @@ function sendHostState(extra) {
   if (!ws || ws.readyState !== 1 || room.role !== "host") return;
   var msg;
   if (embedKind === "youtube" && ytPlayer && ytPlayer.getCurrentTime) {
-    msg = {
-      type: "host-state",
-      playing: ytPlayer.getPlayerState && ytPlayer.getPlayerState() === 1,
-      position: ytPlayer.getCurrentTime() || 0
-    };
+    try {
+      msg = {
+        type: "host-state",
+        playing: ytPlayer.getPlayerState && ytPlayer.getPlayerState() === 1,
+        position: ytPlayer.getCurrentTime() || 0
+      };
+    } catch (e) {
+      msg = { type: "host-state", playing: false, position: 0 };
+    }
   } else {
     var v = $("video");
     msg = { type: "host-state", playing: !v.paused && !v.ended, position: v.currentTime || 0 };
@@ -1330,7 +1344,7 @@ function setSource(url) {
   if (vm) {
     embedKind = "embed";
     showEmbed('<iframe src="https://player.vimeo.com/video/' + vm +
-      '?autoplay=1" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen" allowfullscreen></iframe>');
+      '?autoplay=1" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen" allowfullscreen sandbox="allow-scripts allow-same-origin allow-presentation allow-forms"></iframe>');
     return;
   }
   var lower = url.toLowerCase();
@@ -1340,7 +1354,7 @@ function setSource(url) {
     // Any other site link: open it embedded for everyone.
     embedKind = "embed";
     showEmbed('<iframe src="' + url.replace(/"/g, "") +
-      '" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen" allowfullscreen></iframe>');
+      '" style="width:100%;height:100%;border:0" allow="autoplay; fullscreen" allowfullscreen sandbox="allow-scripts allow-same-origin allow-presentation allow-forms"></iframe>');
     return;
   }
   embedKind = "file";
@@ -1375,11 +1389,13 @@ function applyState(state) {
   var target0 = targetPosition(state);
   if (embedKind === "youtube") {
     if (ytPlayer && ytPlayer.seekTo) {
-      var cur = ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0;
-      if (Math.abs(cur - target0) > 2) ytPlayer.seekTo(target0, true);
-      if (state.playing) ytPlayer.playVideo();
-      else ytPlayer.pauseVideo();
-      $("syncState").textContent = "synced ✓";
+      try {
+        var cur = ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0;
+        if (Math.abs(cur - target0) > 1.5) ytPlayer.seekTo(target0, true);
+        if (state.playing) ytPlayer.playVideo();
+        else ytPlayer.pauseVideo();
+        $("syncState").textContent = "synced to host ✓";
+      } catch (e) {}
     }
     return;
   }
