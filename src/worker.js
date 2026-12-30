@@ -192,7 +192,8 @@ export class Room {
           const parsed = new URL(urlStr);
           const cleanUrl = parsed.href;
           const cleanLabel = (labelStr || parsed.hostname.replace(/^www\./i, "")).slice(0, 80);
-          return { url: cleanUrl, label: cleanLabel };
+          const category = raw && typeof raw === "object" ? (raw.category || "").toString().trim().slice(0, 40) : "";
+          return { url: cleanUrl, label: cleanLabel, category };
         } catch {
           return null;
         }
@@ -413,7 +414,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.12.1",
+    version: "1.13.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -472,7 +473,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.12.1",
+        version: "1.13.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -968,6 +969,24 @@ const PAGE = `<!doctype html>
   video { width:100%; background:#000; border-radius:12px; aspect-ratio:16/9; }
   .statusbar { display:flex; gap:14px; flex-wrap:wrap; color:#9aa6b8; font-size:14px; margin:10px 2px; }
   .statusbar b { color:#eef1f6; }
+  @media (max-width: 640px) {
+    main { padding: 10px 8px 32px; }
+    h1 { font-size: 22px; }
+    .card { padding: 14px 12px; border-radius: 14px; }
+    input, textarea { font-size: 16px; }
+    button { min-height: 44px; }
+    .row { display:flex; flex-wrap:wrap; gap:6px; }
+    .row button { flex:1 1 30%; margin:0; }
+    #browserBar { flex-wrap:wrap; }
+    #browserUrl { flex:1 1 100% !important; order:-1; }
+    #chatPanel { width: 82% !important; }
+    .linkbox { flex-wrap:wrap; }
+    .linkbox input { flex:1 1 100%; }
+    .site-grid { display:flex; flex-wrap:wrap; gap:8px; }
+    .site-chip { padding:12px 14px; font-size:15px; }
+    #playerWrap { border-radius:10px; overflow:hidden; }
+    #embedWrap { aspect-ratio: 16/10; }
+  }
   .hidden { display:none !important; }
   #tapOverlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
                 background:rgba(0,0,0,.55); border-radius:12px; font-size:20px; font-weight:700; cursor:pointer; }
@@ -1057,12 +1076,12 @@ const PAGE = `<!doctype html>
         <span style="background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:6px 12px;border-radius:999px">🔒 Host controls playback</span>
       </div>
       <div style="position:absolute;left:10px;bottom:10px;z-index:8;display:flex;gap:6px">
-        <button class="secondary" id="micBtn" style="margin:0;background:rgba(0,0,0,.65);color:#fff">🎙️ Talk</button>
-        <button class="secondary" id="voiceMuteBtn" style="margin:0;background:rgba(0,0,0,.65);color:#fff">🔊 Voice</button>
-        <button class="secondary" id="chatToggleBtn" style="margin:0;background:rgba(0,0,0,.65);color:#fff">💬 Chat</button>
+        <button class="secondary" id="micBtn" title="Talk" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0">🎙️</button>
+        <button class="secondary" id="voiceMuteBtn" title="Mute voice" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0">🔊</button>
+        <button class="secondary" id="chatToggleBtn" title="Chat" style="margin:0;background:rgba(0,0,0,.55);color:#fff;padding:8px 10px;min-height:0;position:relative;z-index:9">💬</button>
       </div>
       <div id="chatPanel" class="hidden" style="position:absolute;right:0;top:0;bottom:0;z-index:8;width:min(300px,72%);background:rgba(10,13,20,.82);backdrop-filter:blur(4px);display:flex;flex-direction:column;padding:10px">
-        <div style="font-weight:700;color:#fff;margin-bottom:8px">💬 Chat</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-weight:700;color:#fff">💬 Chat</span><button class="secondary" id="chatCloseBtn" style="margin:0;padding:6px 12px;min-height:0">✕</button></div>
         <div id="chatList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:14px;color:#fff"></div>
         <div style="display:flex;gap:6px;margin-top:10px">
           <input id="chatInput" placeholder="Say something…" maxlength="500" style="flex:1;min-width:0">
@@ -1110,6 +1129,7 @@ const PAGE = `<!doctype html>
             </div>
             <div id="adminEditBox" class="hidden">
               <div class="site-note" style="margin-top:0"><b>Admin mode unlocked</b> — paste one website per line (e.g. <code>example.com</code> or <code>https://example.com</code>).</div>
+              <input id="adminCategoryInput" placeholder="Section name — e.g. Music, YouTube, Movies (you choose)" style="margin-bottom:8px">
               <textarea id="adminSitesInput" placeholder="example.com&#10;another-site.org"></textarea>
               <div class="admin-row">
                 <button id="adminAddSitesBtn" type="button">Add sites</button>
@@ -1642,14 +1662,14 @@ function closeSitePicker() {
 var siteCat = "All";
 var selectedSites = {};
 function siteCategory(item) {
-  var h = ((item.label || "") + " " + (item.url || "")).toLowerCase();
-  if (h.indexOf("youtube") !== -1 || h.indexOf("youtu.be") !== -1) return "▶️ YouTube";
-  if (/spotify|soundcloud|music|anghami|deezer|tidal|bandcamp/.test(h)) return "🎵 Music";
-  if (/vimeo|twitch|dailymotion|video|watch|stream|tv/.test(h)) return "🎬 Video";
-  return "🌐 Other";
+  return (item.category || "").trim() || "Other";
 }
 function renderSiteCats() {
-  var cats = ["All", "🎵 Music", "▶️ YouTube", "🎬 Video", "🌐 Other"];
+  var cats = ["All"];
+  recommendedSites.forEach(function (item) {
+    var c = siteCategory(item);
+    if (cats.indexOf(c) === -1) cats.push(c);
+  });
   var box = $("siteCats");
   box.innerHTML = "";
   cats.forEach(function (c) {
@@ -1868,7 +1888,7 @@ function addChat(name, text) {
   div.appendChild(document.createTextNode(text));
   $("chatList").appendChild(div);
   $("chatList").scrollTop = $("chatList").scrollHeight;
-  if ($("chatPanel").classList.contains("hidden")) $("chatToggleBtn").textContent = "💬 Chat •";
+  if ($("chatPanel").classList.contains("hidden")) $("chatToggleBtn").textContent = "💬•";
 }
 function sendChat() {
   var text = $("chatInput").value.trim();
@@ -1920,12 +1940,12 @@ $("micBtn").addEventListener("click", function () {
   if (micStream) {
     micStream.getTracks().forEach(function (t) { t.stop(); });
     micStream = null;
-    $("micBtn").textContent = "🎙️ Talk";
+    $("micBtn").textContent = "🎙️";
     return;
   }
   navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
     micStream = stream;
-    $("micBtn").textContent = "🔴 Talking — tap to stop";
+    $("micBtn").textContent = "🔴";
     Object.keys(voicePeers).forEach(function (peerId) {
       var pc = voicePeers[peerId];
       stream.getTracks().forEach(function (t) { pc.addTrack(t, stream); });
@@ -1942,11 +1962,14 @@ var voiceMuted = false;
 $("voiceMuteBtn").addEventListener("click", function () {
   voiceMuted = !voiceMuted;
   document.querySelectorAll("#voiceAudios audio").forEach(function (a) { a.muted = voiceMuted; });
-  $("voiceMuteBtn").textContent = voiceMuted ? "🔇 Voice muted" : "🔊 Voice";
+  $("voiceMuteBtn").textContent = voiceMuted ? "🔇" : "🔊";
+});
+$("chatCloseBtn").addEventListener("click", function () {
+  $("chatPanel").classList.add("hidden");
 });
 $("chatToggleBtn").addEventListener("click", function () {
   $("chatPanel").classList.toggle("hidden");
-  $("chatToggleBtn").textContent = "💬 Chat";
+  $("chatToggleBtn").textContent = "💬";
 });
 
 
