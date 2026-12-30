@@ -317,7 +317,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.4.0",
+    version: "1.5.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -376,7 +376,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.4.0",
+        version: "1.5.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -799,7 +799,7 @@ const PAGE = `<!doctype html>
   input { width:100%; padding:12px; border-radius:10px; border:1px solid #2c3547;
           background:#0d0f14; color:#eef1f6; font-size:16px; }
   input.code { text-transform: uppercase; letter-spacing: 4px; font-size:22px; text-align:center; }
-  button { padding:12px 18px; border:0; border-radius:10px; background:#e50914; color:#fff;
+  button { padding:12px 18px; border:0; border-radius:10px; background:var(--accent,#e50914); color:#fff;
            font-size:16px; font-weight:600; cursor:pointer; margin-top:14px; }
   button.secondary { background:#262d3b; }
   button:disabled { opacity:.5; cursor:default; }
@@ -826,6 +826,20 @@ const PAGE = `<!doctype html>
   <b>3)</b> press <b>Share my screen</b> and play your movie in Stremio — your friend sees your screen, live.</p>
 
   <section id="home">
+    <div class="card">
+      <h2 style="margin:0">🎬 Pick a movie</h2>
+      <p class="sub" style="margin:8px 0 0">Tap a poster — a room is created for that movie instantly.
+      Then share your screen and play it in Stremio.</p>
+      <input id="movieSearch" placeholder="Search movies… e.g. Interstellar" style="margin-top:12px">
+      <div id="movieGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:12px;margin-top:14px"></div>
+      <div class="err" id="movieErr"></div>
+      <div style="margin-top:10px;color:#9aa6b8;font-size:13px">Theme:
+        <button class="secondary themeDot" data-theme="#e50914" style="background:#e50914;width:26px;height:26px;border-radius:50%;padding:0;margin:0 2px"></button>
+        <button class="secondary themeDot" data-theme="#7c3aed" style="background:#7c3aed;width:26px;height:26px;border-radius:50%;padding:0;margin:0 2px"></button>
+        <button class="secondary themeDot" data-theme="#0ea5e9" style="background:#0ea5e9;width:26px;height:26px;border-radius:50%;padding:0;margin:0 2px"></button>
+        <button class="secondary themeDot" data-theme="#16a34a" style="background:#16a34a;width:26px;height:26px;border-radius:50%;padding:0;margin:0 2px"></button>
+      </div>
+    </div>
     <div class="card">
       <h2 style="margin:0">Create a room (host)</h2>
       <p class="sub" style="margin:8px 0 0">Just press the button — you get a random code.
@@ -1086,6 +1100,71 @@ function onSignal(d) {
     $("guestNote").textContent = "Host stopped sharing.";
   }
 }
+
+// --- Movie picker (metadata/posters only, via Cinemeta) -------------------
+function loadMovies(query) {
+  var url = "https://v3-cinemeta.strem.io/catalog/movie/top" +
+    (query ? "/search=" + encodeURIComponent(query) : "") + ".json";
+  fetch(url).then(function (r) { return r.json(); }).then(function (d) {
+    var grid = $("movieGrid");
+    grid.innerHTML = "";
+    (d.metas || []).slice(0, 24).forEach(function (m) {
+      if (!m.poster) return;
+      var card = document.createElement("div");
+      card.style.cursor = "pointer";
+      var img = document.createElement("img");
+      img.src = m.poster;
+      img.alt = m.name;
+      img.loading = "lazy";
+      img.style.cssText = "width:100%;border-radius:10px;aspect-ratio:2/3;object-fit:cover;background:#262d3b";
+      var label = document.createElement("div");
+      label.textContent = m.name + (m.releaseInfo ? " (" + m.releaseInfo + ")" : "");
+      label.style.cssText = "font-size:12px;color:#c7cfdd;margin-top:5px;line-height:1.3";
+      card.appendChild(img);
+      card.appendChild(label);
+      card.addEventListener("click", function () { createRoomForMovie(m.name); });
+      grid.appendChild(card);
+    });
+    if (!grid.children.length) $("movieErr").textContent = "No movies found.";
+    else $("movieErr").textContent = "";
+  }).catch(function () { $("movieErr").textContent = "Could not load movies — check connection."; });
+}
+function createRoomForMovie(title) {
+  fetch("/api/rooms", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: title, url: "" })
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    if (!d.code) throw new Error("failed");
+    localStorage.setItem("watchroom-host-" + d.code, d.hostKey);
+    $("createdCode").textContent = d.code;
+    $("guestLink").value = d.roomUrl;
+    $("guestAddon").value = d.stremioManifest;
+    $("hostAddon").value = d.hostStremioManifest;
+    $("hostInstallBtn").href = "stremio://" + d.hostStremioManifest.replace(/^https?:\\/\\//, "");
+    room = { code: d.code, role: "host", hostKey: d.hostKey };
+    show("created");
+    window.scrollTo(0, 0);
+  }).catch(function () { $("movieErr").textContent = "Could not create room — try again."; });
+}
+var searchTimer = null;
+$("movieSearch").addEventListener("input", function () {
+  clearTimeout(searchTimer);
+  var q = this.value.trim();
+  searchTimer = setTimeout(function () { loadMovies(q); }, 450);
+});
+loadMovies("");
+
+// Theme picker (saved on this device)
+function applyTheme(color) {
+  document.documentElement.style.setProperty("--accent", color);
+  localStorage.setItem("watchroom-theme", color);
+}
+document.querySelectorAll(".themeDot").forEach(function (dot) {
+  dot.addEventListener("click", function () { applyTheme(dot.getAttribute("data-theme")); });
+});
+var savedTheme = localStorage.getItem("watchroom-theme");
+if (savedTheme) applyTheme(savedTheme);
 
 $("shareBtn").addEventListener("click", function () {
   $("shareErr").textContent = "";
