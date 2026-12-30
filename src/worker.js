@@ -317,7 +317,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.6.0",
+    version: "1.6.1",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -376,7 +376,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.6.0",
+        version: "1.6.1",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -887,7 +887,13 @@ const PAGE = `<!doctype html>
         <video id="video" playsinline></video>
         <div id="tapOverlay" class="hidden">▶ Tap to sync &amp; play</div>
       </div>
-      <div id="embedWrap" class="hidden" style="aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden"></div>
+      <div id="browserBar" class="hidden" style="display:flex;gap:6px;align-items:center;background:#1b212e;border:1px solid #2b3346;border-bottom:0;border-radius:12px 12px 0 0;padding:8px">
+        <button class="secondary" id="browserReload" style="margin:0;padding:8px 12px" title="Reload">⟳</button>
+        <input id="browserUrl" readonly style="flex:1;font-size:13px;padding:9px 12px">
+        <button class="secondary" id="browserOpen" style="margin:0;padding:8px 12px" title="Open in new tab">↗ Open</button>
+        <button class="secondary" id="browserFs" style="margin:0;padding:8px 12px" title="Fullscreen">⛶</button>
+      </div>
+      <div id="embedWrap" class="hidden" style="aspect-ratio:16/9;background:#000;border-radius:0 0 12px 12px;overflow:hidden"></div>
       <div class="statusbar">
         <span>Room <b id="roomCode"></b></span>
         <span id="roleLabel"></span>
@@ -1255,12 +1261,27 @@ function showEmbed(html) {
   var wrap = $("embedWrap");
   wrap.classList.remove("hidden");
   wrap.innerHTML = html;
+  $("browserBar").classList.remove("hidden");
+  $("browserUrl").value = currentSrc || "";
 }
 function showFilePlayer() {
   $("embedWrap").classList.add("hidden");
   $("embedWrap").innerHTML = "";
+  $("browserBar").classList.add("hidden");
   $("video").classList.remove("hidden");
 }
+$("browserReload").addEventListener("click", function () {
+  var url = currentSrc;
+  currentSrc = null;
+  if (url) setSource(url);
+});
+$("browserOpen").addEventListener("click", function () {
+  if (currentSrc) window.open(currentSrc, "_blank");
+});
+$("browserFs").addEventListener("click", function () {
+  var wrap = $("embedWrap");
+  if (wrap.requestFullscreen) wrap.requestFullscreen();
+});
 window.onYouTubeIframeAPIReady = function () {
   if (ytPendingId) createYtPlayer(ytPendingId);
 };
