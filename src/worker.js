@@ -406,7 +406,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.8.3",
+    version: "1.8.4",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -465,7 +465,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.8.3",
+        version: "1.8.4",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1403,6 +1403,15 @@ function setSource(url) {
     } else {
       createYtPlayer(yt);
     }
+    return;
+  }
+  if (url.indexOf("youtube.com") !== -1 || url.indexOf("youtu.be") !== -1) {
+    embedKind = "embed";
+    showEmbed('<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;background:#121826;color:#e8ecf4">' +
+      '<div style="font-size:40px">▶️</div>' +
+      '<div style="font-weight:700;font-size:18px">YouTube blocks its homepage inside other sites</div>' +
+      '<div style="color:#9aa7bd;max-width:420px">Open YouTube, find the video, copy its link, paste it in the address bar above and press Bring everyone here. Video links play synced for everyone.</div>' +
+      '<a href="https://www.youtube.com" target="_blank" rel="noopener" style="background:#ff0033;color:#fff;padding:12px 20px;border-radius:12px;text-decoration:none;font-weight:700">Open YouTube</a></div>');
     return;
   }
   var vm = vimeoId(url);
