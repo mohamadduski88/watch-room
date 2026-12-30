@@ -317,7 +317,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.7.0",
+    version: "1.7.1",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -376,7 +376,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.7.0",
+        version: "1.7.1",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -854,9 +854,10 @@ const PAGE = `<!doctype html>
   <section id="room" class="hidden">
     <div class="card">
       <h2 id="roomTitle" style="margin:0 0 10px"></h2>
+      <div style="position:relative">
       <div class="videowrap">
         <video id="video" playsinline></video>
-        <div id="tapOverlay" class="hidden">▶ Tap to sync &amp; play</div>
+        <div id="tapOverlay" class="hidden" style="z-index:6">▶ Tap to sync &amp; play</div>
       </div>
       <div id="browserBar" class="hidden" style="display:flex;gap:6px;align-items:center;background:#1b212e;border:1px solid #2b3346;border-bottom:0;border-radius:12px 12px 0 0;padding:8px">
         <button class="secondary" id="browserReload" style="margin:0;padding:8px 12px" title="Reload">⟳</button>
@@ -865,6 +866,10 @@ const PAGE = `<!doctype html>
         <button class="secondary" id="browserFs" style="margin:0;padding:8px 12px" title="Fullscreen">⛶</button>
       </div>
       <div id="embedWrap" class="hidden" style="aspect-ratio:16/9;background:#000;border-radius:0 0 12px 12px;overflow:hidden"></div>
+      <div id="guestLock" class="hidden" style="position:absolute;inset:0;z-index:5;display:flex;align-items:flex-end;justify-content:center;padding:10px;background:transparent;cursor:not-allowed">
+        <span style="background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:6px 12px;border-radius:999px">🔒 Host controls playback</span>
+      </div>
+      </div>
       <div class="statusbar">
         <span>Room <b id="roomCode"></b></span>
         <span id="roleLabel"></span>
@@ -959,6 +964,7 @@ function enterRoom(code, role, hostKey) {
     $("roleLabel").innerHTML = role === "host" ? "You are the <b>host</b>" : "You are a <b>guest</b>";
     $("hostTools").classList.toggle("hidden", role !== "host");
     $("guestNote").classList.toggle("hidden", role === "host");
+    $("guestLock").classList.toggle("hidden", role === "host");
     $("resyncBtn").classList.toggle("hidden", role === "host");
     $("video").controls = role === "host";
     connectWs();
@@ -1083,7 +1089,9 @@ setInterval(function () {
 
 // Guest keeps saying hello until the host's screen arrives.
 setInterval(function () {
-  if (room && room.role === "guest" && !remoteStream) sendSignal({ kind: "hello" });
+  if (room && room.role === "guest" && ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: "sync-request" }));
+  }
 }, 5000);
 
 function sendHostState(extra) {
@@ -1141,7 +1149,7 @@ function showEmbed(html) {
   var wrap = $("embedWrap");
   wrap.classList.remove("hidden");
   wrap.innerHTML = html;
-  $("browserBar").classList.remove("hidden");
+  if (!room || room.role === "host") $("browserBar").classList.remove("hidden");
   $("browserUrl").value = currentSrc || "";
 }
 function showFilePlayer() {
