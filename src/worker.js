@@ -256,6 +256,28 @@ function roomStub(env, code) {
   return env.ROOMS.get(env.ROOMS.idFromName(code));
 }
 
+async function createRoom(env, origin, title, videoUrl) {
+  const hostKey = randomKey();
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const code = randomCode();
+    const res = await roomStub(env, code).fetch("https://room/init", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, title: title || "Watch Room " + code, url: videoUrl || "", hostKey }),
+    });
+    if (res.ok) {
+      return {
+        code,
+        hostKey,
+        roomUrl: origin + "/?room=" + code,
+        stremioManifest: origin + "/room/" + code + "/manifest.json",
+        hostStremioManifest: origin + "/host/" + code + "/" + hostKey + "/manifest.json",
+      };
+    }
+  }
+  return null;
+}
+
 async function getRoomState(env, code) {
   const res = await roomStub(env, code).fetch("https://room/state");
   if (!res.ok) return null;
@@ -276,7 +298,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.2.1",
+    version: "1.3.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -335,7 +357,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.2.1",
+        version: "1.3.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -369,7 +391,7 @@ async function handleFetch(request, env) {
         id: "watchroom:create", type: "movie", name: "➕ Create a room",
         poster: origin + "/img/create.png", background: origin + "/img/create.png",
         posterShape: "landscape", releaseInfo: "Watch Room",
-        description: "Create a Watch Room and get a random code to share with your friend. Tap the stream below to open the create page.",
+        description: "Your random room code appears in the stream list below — share it with your friend. On Android, if tapping a stream does nothing, that's normal: just read the code. To control the room, open Addons → Watch Room → Configure.",
         links: [{ name: "➕ Create a room", category: "Watch Room", url: origin + "/" }],
         videos: [{
           id: "watchroom:create", title: "➕ Create a room — get a random code",
@@ -380,7 +402,7 @@ async function handleFetch(request, env) {
         id: "watchroom:join", type: "movie", name: "🔑 Enter a room code",
         poster: origin + "/img/join.png", background: origin + "/img/join.png",
         posterShape: "landscape", releaseInfo: "Watch Room",
-        description: "Enter the host's room code to join their stream in Stremio. Tap the stream below to open the enter-code page.",
+        description: "Enter the host's room code to join their stream in Stremio. On Android, tapping below may do nothing — instead open Addons → Watch Room → Configure and enter the code there.",
         links: [{ name: "🔑 Enter a room code", category: "Watch Room", url: origin + "/configure" }],
         videos: [{
           id: "watchroom:join", title: "🔑 Enter a room code — join the host",
@@ -409,7 +431,48 @@ async function handleFetch(request, env) {
         title: "🔑 Enter a room code — join the host",
         externalUrl: origin + "/configure",
       };
-      if (id === "watchroom:create") return json({ streams: [createStream] });
+      if (id === "watchroom:create") {
+        // Android Stremio often does nothing when an externalUrl stream is
+        // tapped, so creating must not depend on the tap: opening this page
+        // creates the room and the code is shown right in the stream list.
+        // Cached per device for 10 minutes so refreshes keep the same code.
+        const deviceKey = await sha256(
+          (request.headers.get("cf-connecting-ip") || "local") + "|" +
+          (request.headers.get("user-agent") || "")
+        );
+        const cacheKey = new Request(origin + "/__create-cache/" + deviceKey);
+        let created = null;
+        try {
+          const hit = await caches.default.match(cacheKey);
+          if (hit) created = await hit.json();
+        } catch {}
+        if (!created || !(await getRoomState(env, created.code))) {
+          created = await createRoom(env, origin, "", "");
+          if (created) {
+            try {
+              await caches.default.put(cacheKey, new Response(JSON.stringify(created), {
+                headers: { "content-type": "application/json", "cache-control": "max-age=600" },
+              }));
+            } catch {}
+          }
+        }
+        if (!created) return json({ streams: [createStream] });
+        return json({
+          streams: [
+            {
+              name: "🎬 Watch Room",
+              title: "✅ Your room code: " + created.code + "\nShare this code with your friend",
+              externalUrl: created.roomUrl,
+            },
+            {
+              name: "🎬 Watch Room",
+              title: "🔑 Host key (keep private): " + created.hostKey,
+              externalUrl: origin + "/configure",
+            },
+            createStream,
+          ],
+        });
+      }
       if (id === "watchroom:join") return json({ streams: [joinStream] });
       if (id.startsWith("tt")) return json({ streams: [createStream, joinStream] });
       return json({ streams: [] });
@@ -423,25 +486,9 @@ async function handleFetch(request, env) {
       if (videoUrl && !validVideoUrl(videoUrl)) {
         return json({ error: "Video URL must be a direct http(s) link (MP4/WebM/HLS .m3u8)." }, 400);
       }
-      const hostKey = randomKey();
-      for (let attempt = 0; attempt < 8; attempt++) {
-        const code = randomCode();
-        const res = await roomStub(env, code).fetch("https://room/init", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ code, title: title || "Watch Room " + code, url: videoUrl, hostKey }),
-        });
-        if (res.ok) {
-          return json({
-            code,
-            hostKey,
-            roomUrl: origin + "/?room=" + code,
-            stremioManifest: origin + "/room/" + code + "/manifest.json",
-            hostStremioManifest: origin + "/host/" + code + "/" + hostKey + "/manifest.json",
-          });
-        }
-      }
-      return json({ error: "could not allocate a room code, try again" }, 500);
+      const created = await createRoom(env, origin, title, videoUrl);
+      if (!created) return json({ error: "could not allocate a room code, try again" }, 500);
+      return json(created);
     }
 
     if (parts[0] === "api" && parts[1] === "rooms" && parts[2]) {
@@ -585,6 +632,24 @@ const CONFIGURE_PAGE = `<!doctype html>
   ready to play. For pause/seek sync, use the web room link.</p>
 
   <div class="card">
+    <h2 style="margin:0">Create a room (host)</h2>
+    <p class="sub">Press the button, get a random code, share it with your friend.</p>
+    <button id="createBtn" style="width:100%;font-size:18px;padding:16px">➕ Create room — get my code</button>
+    <div class="err" id="createErr"></div>
+    <div id="createResult" class="hidden">
+      <div style="text-align:center;color:#9aa6b8;margin-top:14px">Your room code</div>
+      <div id="createdCode" style="font-size:44px;font-weight:800;letter-spacing:8px;text-align:center"></div>
+      <label>Guest link (web room — full play/pause sync)</label>
+      <div class="linkbox"><input id="guestLink" readonly><button class="secondary" id="guestCopyBtn">Copy</button></div>
+      <div class="row">
+        <a class="btn" id="hostInstallApp2" href="#">Install host addon in Stremio</a>
+        <a class="btn secondary" id="enterRoomBtn" href="#">Enter room as host</a>
+      </div>
+      <p class="sub">Install the host addon so your Stremio play/pause drives the room. Never share the host link.</p>
+    </div>
+  </div>
+
+  <div class="card">
     <h2 style="margin:0">Join a room (guest)</h2>
     <label>Room code</label>
     <input id="code" class="code" maxlength="6" placeholder="ABC123">
@@ -627,6 +692,23 @@ function installLinks(manifestUrl) {
     web: "https://web.stremio.com/#/addons?addon=" + encodeURIComponent(manifestUrl)
   };
 }
+$("createBtn").addEventListener("click", function () {
+  $("createErr").textContent = "";
+  fetch("/api/rooms", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "", url: "" })
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    if (!d.code) throw new Error("failed");
+    localStorage.setItem("watchroom-host-" + d.code, d.hostKey);
+    $("createdCode").textContent = d.code;
+    $("guestLink").value = d.roomUrl;
+    $("hostInstallApp2").href = installLinks(d.hostStremioManifest).app;
+    $("enterRoomBtn").href = d.roomUrl;
+    $("createResult").classList.remove("hidden");
+  }).catch(function () { $("createErr").textContent = "Could not create room — try again."; });
+});
+$("guestCopyBtn").addEventListener("click", function () { copyFrom("guestLink", this); });
 $("checkBtn").addEventListener("click", function () {
   var code = $("code").value.trim().toUpperCase();
   $("err").textContent = "";

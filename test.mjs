@@ -106,7 +106,16 @@ check("home row has Create + Enter code items",
   homeCatalog.metas?.some((m) => m.id === "watchroom:create") &&
   homeCatalog.metas?.some((m) => m.id === "watchroom:join"));
 const createStream = await (await fetch(`${BASE}/stream/movie/watchroom%3Acreate.json`)).json();
-check("create item opens create page", !!createStream.streams?.[0]?.externalUrl);
+const codeMatch = (createStream.streams?.[0]?.title || "").match(/room code: ([A-Z0-9]{6})/);
+check("create item auto-creates room, code in stream list", !!codeMatch,
+  createStream.streams?.[0]?.title || "");
+if (codeMatch) {
+  const autoState = await fetch(`${BASE}/api/rooms/${codeMatch[1]}`);
+  check("auto-created room exists", autoState.ok);
+  const again = await (await fetch(`${BASE}/stream/movie/watchroom%3Acreate.json`)).json();
+  check("same device keeps same code (10 min cache)",
+    (again.streams?.[0]?.title || "").includes(codeMatch[1]));
+}
 const joinStream = await (await fetch(`${BASE}/stream/movie/watchroom%3Ajoin.json`)).json();
 check("join item opens enter-code page",
   (joinStream.streams?.[0]?.externalUrl || "").endsWith("/configure"));
