@@ -340,6 +340,10 @@ export class Room {
     if (msg.type === "host-state" && role === "host") {
       await this.applyHostState(msg);
     }
+    if (msg.type === "countdown" && role === "host") {
+      this.broadcast({ type: "countdown", startAt: Date.now() + 3000, serverTime: Date.now() });
+      return;
+    }
     if (msg.type === "chat") {
       const text = String(msg.text || "").slice(0, 500).trim();
       if (text) {
@@ -414,7 +418,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.15.2",
+    version: "1.16.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -473,7 +477,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.15.2",
+        version: "1.16.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1069,6 +1073,7 @@ const PAGE = `<!doctype html>
         <div id="tapOverlay" class="hidden" style="z-index:6">▶ Tap to sync &amp; play</div>
       </div>
       <div id="hostDrawer" class="hidden" style="position:absolute;top:0;left:0;right:0;z-index:9;background:rgba(10,13,20,.92);padding:8px;border-radius:0 0 14px 14px">
+      <button class="secondary" id="countdownBtn" style="margin:0 0 8px;padding:8px 14px;min-height:0">⏱️ Start in 3…</button>
       <button class="secondary" id="drawerCloseBtn" style="margin:0 0 8px;padding:8px 14px;min-height:0">✕ Close</button>
       <div id="browserBar" style="display:flex;gap:6px;align-items:center;background:#1b212e;border:1px solid #2b3346;border-bottom:0;border-radius:12px 12px 0 0;padding:8px">
         <button class="secondary" id="browserReload" style="margin:0;padding:8px 12px" title="Reload">⟳</button>
@@ -1112,6 +1117,7 @@ const PAGE = `<!doctype html>
         <button class="secondary hidden" id="resyncBtn">⟳ Resync to host</button>
         <button class="secondary" id="leaveBtn">Leave</button>
       </div>
+      <div id="countOverlay" class="hidden" style="position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);font-size:120px;font-weight:800;color:#fff;pointer-events:none"></div>
       <div id="voiceAudios"></div>
       <div id="hostTools" class="hidden">
         <label>Video link</label>
@@ -1249,6 +1255,7 @@ function connectWs() {
     if (msg.type === "presence") { $("guestCount").textContent = msg.guests; return; }
     if (msg.type === "signal") { onSignal(msg.data || {}); return; }
     if (msg.type === "chat") { addChat(msg.name, msg.text); return; }
+    if (msg.type === "countdown") { runCountdown(msg.startAt - (Date.now() + clockOffset)); return; }
     if (msg.type === "state") {
       if (msg.guests) $("guestCount").textContent = msg.guests;
       applyState(msg.state);
@@ -1998,6 +2005,34 @@ $("voiceMuteBtn").addEventListener("click", function () {
   voiceMuted = !voiceMuted;
   document.querySelectorAll("#voiceAudios audio").forEach(function (a) { a.muted = voiceMuted; });
   $("voiceMuteBtn").textContent = voiceMuted ? "🔇" : "🔊";
+});
+function runCountdown(msLeft) {
+  var overlay = $("countOverlay");
+  overlay.classList.remove("hidden");
+  var end = Date.now() + msLeft;
+  var tick = function () {
+    var left = Math.ceil((end - Date.now()) / 1000);
+    if (left > 0) {
+      overlay.textContent = left;
+      setTimeout(tick, 100);
+    } else {
+      overlay.textContent = "▶";
+      if (room && room.role === "host") {
+        var v = $("video");
+        if (v && v.src) v.play().catch(function () {});
+        if (ytPlayer && ytPlayer.playVideo) ytPlayer.playVideo();
+        sendHostState({ playing: true });
+      } else if (lastState) {
+        applyState(Object.assign({}, lastState, { playing: true }));
+      }
+      setTimeout(function () { overlay.classList.add("hidden"); }, 600);
+    }
+  };
+  tick();
+}
+$("countdownBtn").addEventListener("click", function () {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "countdown" }));
+  $("hostDrawer").classList.add("hidden");
 });
 $("drawerBtn").addEventListener("click", function () {
   $("hostDrawer").classList.toggle("hidden");
