@@ -339,6 +339,13 @@ export class Room {
     if (msg.type === "host-state" && role === "host") {
       await this.applyHostState(msg);
     }
+    if (msg.type === "chat") {
+      const text = String(msg.text || "").slice(0, 500).trim();
+      if (text) {
+        this.broadcast({ type: "chat", from: role, name: String(msg.name || role).slice(0, 30), text });
+      }
+      return;
+    }
     if (msg.type === "signal") {
       // WebRTC screen-share signaling: relay to everyone else in the room.
       const out = JSON.stringify({ type: "signal", from: role, data: msg.data });
@@ -406,7 +413,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.8.4",
+    version: "1.9.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -465,7 +472,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.8.4",
+        version: "1.9.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1030,6 +1037,7 @@ const PAGE = `<!doctype html>
         <button class="secondary" id="muteBtn">🔊 Sound on/off</button>
         <button class="secondary" id="fsBtn">⛶ Fullscreen</button>
         <button class="secondary hidden" id="resyncBtn">⟳ Resync to host</button>
+        <button class="secondary" id="micBtn">🎙️ Join voice</button>
         <button class="secondary" id="leaveBtn">Leave</button>
       </div>
       <div id="hostTools" class="hidden">
@@ -1072,6 +1080,15 @@ const PAGE = `<!doctype html>
       </div>
       <p class="sub hidden" id="guestNote" style="margin-top:12px">Waiting for the host to paste a link…
       When they do, the video appears above, synced to them.</p>
+      <div style="margin-top:14px;background:#121826;border:1px solid #2b3346;border-radius:14px;padding:12px">
+        <div style="font-weight:700;margin-bottom:8px">💬 Chat</div>
+        <div id="chatList" style="max-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:14px"></div>
+        <div style="display:flex;gap:6px;margin-top:10px">
+          <input id="chatInput" placeholder="Say something…" maxlength="500" style="flex:1">
+          <button class="secondary" id="chatSend" style="margin:0">Send</button>
+        </div>
+      </div>
+      <div id="voiceAudios"></div>
       <div class="err" id="roomErr"></div>
     </div>
   </section>
@@ -1164,6 +1181,7 @@ function connectWs() {
     var msg = JSON.parse(ev.data);
     if (msg.type === "presence") { $("guestCount").textContent = msg.guests; return; }
     if (msg.type === "signal") { onSignal(msg.data || {}); return; }
+    if (msg.type === "chat") { addChat(msg.name, msg.text); return; }
     if (msg.type === "state") {
       if (msg.guests) $("guestCount").textContent = msg.guests;
       applyState(msg.state);
@@ -1213,6 +1231,7 @@ function hostOffer(guestId) {
 
 function onSignal(d) {
   if (!room || d.from === myId) return;
+  if (d.kind && d.kind.indexOf("v-") === 0) { onVoiceSignal(d); return; }
   if (room.role === "host") {
     if (d.kind === "hello") {
       guestIds[d.from] = true;
@@ -1744,6 +1763,86 @@ $("changeUrlBtn").addEventListener("click", function () {
   setSource(url);
   sendHostState({ url: url, position: 0, playing: false });
 });
+
+// --- Chat + voice ---------------------------------------------------------
+function myName() { return room && room.role === "host" ? "Host" : "Guest " + myId.slice(1, 5); }
+function addChat(name, text) {
+  var div = document.createElement("div");
+  var b = document.createElement("b"); b.textContent = name + ": ";
+  div.appendChild(b);
+  div.appendChild(document.createTextNode(text));
+  $("chatList").appendChild(div);
+  $("chatList").scrollTop = $("chatList").scrollHeight;
+}
+function sendChat() {
+  var text = $("chatInput").value.trim();
+  if (!text || !ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type: "chat", name: myName(), text: text }));
+  $("chatInput").value = "";
+}
+$("chatSend").addEventListener("click", sendChat);
+$("chatInput").addEventListener("keydown", function (e) { if (e.key === "Enter") sendChat(); });
+
+var micStream = null, voicePeers = {}, voiceOn = false;
+function voicePc(peerId, initiator) {
+  if (voicePeers[peerId]) return voicePeers[peerId];
+  var pc = new RTCPeerConnection(rtcConfig);
+  voicePeers[peerId] = pc;
+  if (micStream) micStream.getTracks().forEach(function (t) { pc.addTrack(t, micStream); });
+  pc.ontrack = function (e) {
+    var a = document.createElement("audio");
+    a.autoplay = true; a.srcObject = e.streams[0];
+    $("voiceAudios").appendChild(a);
+    a.play().catch(function () {});
+  };
+  pc.onicecandidate = function (e) {
+    if (e.candidate) sendSignal({ kind: "v-ice", to: peerId, candidate: e.candidate });
+  };
+  if (initiator) {
+    pc.createOffer().then(function (o) { return pc.setLocalDescription(o); }).then(function () {
+      sendSignal({ kind: "v-offer", to: peerId, sdp: pc.localDescription });
+    }).catch(function () {});
+  }
+  return pc;
+}
+function onVoiceSignal(d) {
+  if (!voiceOn) return;
+  if (d.kind === "v-hello") { voicePc(d.from, true); }
+  else if (d.kind === "v-offer" && d.to === myId) {
+    var pc = voicePc(d.from, false);
+    pc.setRemoteDescription(d.sdp).then(function () { return pc.createAnswer(); })
+      .then(function (a) { return pc.setLocalDescription(a); })
+      .then(function () { sendSignal({ kind: "v-answer", to: d.from, sdp: pc.localDescription }); })
+      .catch(function () {});
+  } else if (d.kind === "v-answer" && d.to === myId && voicePeers[d.from]) {
+    voicePeers[d.from].setRemoteDescription(d.sdp).catch(function () {});
+  } else if (d.kind === "v-ice" && d.to === myId && voicePeers[d.from] && d.candidate) {
+    voicePeers[d.from].addIceCandidate(d.candidate).catch(function () {});
+  }
+}
+$("micBtn").addEventListener("click", function () {
+  if (voiceOn) {
+    voiceOn = false;
+    if (micStream) micStream.getTracks().forEach(function (t) { t.stop(); });
+    micStream = null;
+    Object.keys(voicePeers).forEach(function (k) { voicePeers[k].close(); });
+    voicePeers = {};
+    $("voiceAudios").innerHTML = "";
+    $("micBtn").textContent = "🎙️ Join voice";
+    addChat("System", "You left voice.");
+    return;
+  }
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+    micStream = stream;
+    voiceOn = true;
+    $("micBtn").textContent = "🔇 Leave voice";
+    addChat("System", "You're in voice — say yo!");
+    sendSignal({ kind: "v-hello" });
+  }).catch(function () {
+    $("roomErr").textContent = "Mic blocked — allow microphone permission in your browser.";
+  });
+});
+
 $("leaveBtn").addEventListener("click", function () {
   room = null;
   if (ws) ws.close();
