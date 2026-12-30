@@ -464,8 +464,11 @@ async function handleFetch(request, env) {
         if (!state.url) {
           return json({
             streams: [{
-              name: "Watch Room",
-              title: "Host has not set a video yet — open the web room",
+              name: "🎬 Watch Room " + code,
+              title:
+                (state.playing ? "▶ Host playing at " : "⏸ Host paused at ") +
+                fmtTime(state.position) +
+                " — pick your usual stream for this movie and seek there, or open the web room",
               externalUrl: origin + "/?room=" + code,
             }],
           });
@@ -702,11 +705,13 @@ const PAGE = `<!doctype html>
   <section id="home">
     <div class="card">
       <h2 style="margin:0">Create a room (host)</h2>
-      <label>Movie / video title</label>
+      <p class="sub" style="margin:8px 0 0">Just press the button — you get a random code.
+      Title and video link are <b>optional</b>.</p>
+      <button id="createBtn" style="width:100%;font-size:18px;padding:16px">➕ Create room — get my code</button>
+      <label>Movie / video title (optional)</label>
       <input id="createTitle" placeholder="e.g. Big Buck Bunny">
-      <label>Direct video URL</label>
-      <input id="createUrl" placeholder="https://…/movie.mp4 or https://…/stream.m3u8">
-      <button id="createBtn">Create room</button>
+      <label>Direct video URL (optional — MP4/WebM/HLS link if you have one)</label>
+      <input id="createUrl" placeholder="Leave empty if you don't have one">
       <div class="err" id="createErr"></div>
     </div>
     <div class="card">
