@@ -413,7 +413,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.9.0",
+    version: "1.10.0",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -472,7 +472,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.9.0",
+        version: "1.10.0",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -498,6 +498,26 @@ async function handleFetch(request, env) {
     // Home-screen row + movie-page entries. Stremio addons cannot add real
     // buttons to the app or player; a catalog row and stream-list entries
     // are the closest surfaces the platform gives an addon.
+    if (parts[0] === "manifest.webmanifest") {
+      return new Response(JSON.stringify({
+        name: "Watch Room", short_name: "Watch Room",
+        description: "Watch together, synced. Host controls playback.",
+        start_url: "/", scope: "/", display: "standalone",
+        background_color: "#0d0f14", theme_color: "#0d0f14",
+        icons: [
+          { src: "/img/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "/img/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: "/img/icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" }
+        ]
+      }), { headers: { "content-type": "application/manifest+json", "cache-control": "no-store" } });
+    }
+    if (parts[0] === "sw.js") {
+      return new Response(
+        "self.addEventListener('install',function(e){self.skipWaiting()});" +
+        "self.addEventListener('activate',function(e){e.waitUntil(clients.claim())});" +
+        "self.addEventListener('fetch',function(e){e.respondWith(fetch(e.request).catch(function(){return caches.match(e.request)}))});",
+        { headers: { "content-type": "text/javascript", "cache-control": "no-store" } });
+    }
     if (parts[0] === "img" && parts[1] && env.ASSETS) {
       return env.ASSETS.fetch(new Request(origin + "/" + parts[1]));
     }
@@ -915,6 +935,11 @@ const PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Watch Room</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0d0f14">
+<link rel="apple-touch-icon" href="/img/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 <style>
   :root { color-scheme: dark; }
@@ -992,6 +1017,12 @@ const PAGE = `<!doctype html>
       <input id="joinCode" class="code" maxlength="6" placeholder="ABC123">
       <button id="joinBtn">Join room</button>
       <div class="err" id="joinErr"></div>
+    </div>
+    <div class="card" id="installCard">
+      <h2 style="margin:0">📱 Install as app</h2>
+      <p class="sub" style="margin:8px 0 0">Put Watch Room on your home screen — opens like a real app.</p>
+      <button id="installBtn" style="width:100%;font-size:17px;padding:15px">📲 Install Watch Room</button>
+      <p class="sub hidden" id="installHint" style="margin:8px 0 0"></p>
     </div>
   </section>
 
@@ -1841,6 +1872,35 @@ $("micBtn").addEventListener("click", function () {
   }).catch(function () {
     $("roomErr").textContent = "Mic blocked — allow microphone permission in your browser.";
   });
+});
+
+
+// --- Install as app (PWA) -------------------------------------------------
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(function () {});
+var installPrompt = null;
+window.addEventListener("beforeinstallprompt", function (e) {
+  e.preventDefault();
+  installPrompt = e;
+});
+if (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone) {
+  $("installCard").classList.add("hidden");
+}
+$("installBtn").addEventListener("click", function () {
+  if (installPrompt) {
+    installPrompt.prompt();
+    installPrompt.userChoice.then(function () { installPrompt = null; });
+    return;
+  }
+  var hint = $("installHint");
+  hint.classList.remove("hidden");
+  var ua = navigator.userAgent;
+  if (/iphone|ipad/i.test(ua)) {
+    hint.textContent = "On iPhone: tap Share (⬆️) in Safari, then 'Add to Home Screen'.";
+  } else if (/android/i.test(ua)) {
+    hint.textContent = "On Android: tap the ⋮ menu in Chrome, then 'Install app' / 'Add to Home screen'.";
+  } else {
+    hint.textContent = "In Chrome/Edge: click the install icon in the address bar, or menu → 'Install Watch Room'.";
+  }
 });
 
 $("leaveBtn").addEventListener("click", function () {
