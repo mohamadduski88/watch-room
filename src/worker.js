@@ -406,7 +406,7 @@ function manifest(code, isHost) {
   }
   return {
     id: "community.watchroom." + code.toLowerCase() + (isHost ? ".host" : ""),
-    version: "1.8.1",
+    version: "1.8.2",
     name: "Watch Room " + code + (isHost ? " (Host)" : ""),
     description: isHost
       ? "Private host addon: reports your Stremio play/pause/seek to Watch Room " + code + " so web guests follow you. Do not share this install link."
@@ -465,7 +465,7 @@ async function handleFetch(request, env) {
     if (parts[0] === "manifest.json" && parts.length === 1) {
       return json({
         id: "community.watchroom",
-        version: "1.8.1",
+        version: "1.8.2",
         name: "Watch Room",
         description:
           "Watch together: a Watch Room row on your Stremio home screen with " +
@@ -1010,6 +1010,7 @@ const PAGE = `<!doctype html>
         <button class="secondary" id="browserReload" style="margin:0;padding:8px 12px" title="Reload">⟳</button>
         <button class="secondary" id="browserSites" style="margin:0;padding:8px 12px" title="Browse recommended sites">Sites</button>
         <input id="browserUrl" readonly style="flex:1;font-size:13px;padding:9px 12px">
+        <button class="secondary" id="browserGo" style="margin:0;padding:8px 12px" title="Bring everyone to this link">📍 Bring everyone here</button>
         <button class="secondary" id="browserOpen" style="margin:0;padding:8px 12px" title="Open in new tab">↗ Open</button>
         <button class="secondary" id="browserFs" style="margin:0;padding:8px 12px" title="Fullscreen">⛶</button>
       </div>
@@ -1142,6 +1143,7 @@ function enterRoom(code, role, hostKey) {
     $("hostTools").classList.toggle("hidden", role !== "host");
     $("guestNote").classList.toggle("hidden", role === "host");
     $("guestLock").classList.toggle("hidden", role === "host");
+    $("browserUrl").readOnly = role !== "host";
     $("resyncBtn").classList.toggle("hidden", role === "host");
     $("video").controls = role === "host";
     connectWs();
@@ -1342,6 +1344,18 @@ $("browserReload").addEventListener("click", function () {
 });
 $("browserOpen").addEventListener("click", function () {
   if (currentSrc) window.open(currentSrc, "_blank");
+});
+function bringEveryoneHere() {
+  var url = $("browserUrl").value.trim();
+  if (!url) return;
+  if (url.indexOf("http") !== 0) url = "https://" + url;
+  currentSrc = null;
+  setSource(url);
+  sendHostState({ url: url, position: 0, playing: false });
+}
+$("browserGo").addEventListener("click", bringEveryoneHere);
+$("browserUrl").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") bringEveryoneHere();
 });
 $("browserFs").addEventListener("click", function () {
   var wrap = $("embedWrap");
